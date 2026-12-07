@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dota 2 迷乱奇境助手</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- 顶部极简拖拽栏（按住任意空白可移动；点 ◫ 折叠成迷你浮条） -->
+    <header class="topbar pywebview-drag-region">
+      <div class="brand">
+        <span class="drag-grip" title="按住拖动窗口">⋮⋮</span>
+        <span class="brand-sigil">🎪</span>
+        <span class="brand-title">迷乱奇境</span>
+        <button id="btnGsiBadge" class="pill pill-muted pill-hide no-drag" style="cursor:pointer;" title="点击一键安装/查看 Valve 官方 Dota 2 GSI 实时同步（自动读英雄/金币/背包/等级）">🔌 GSI</button>
+      </div>
+
+      <div class="topbar-actions no-drag">
+        <button id="btnScan" class="btn btn-primary" title="截屏识别并在游戏原界面标星（关商店自动消失，快捷键 ] ）">
+          ⚡ 识屏 <kbd>]</kbd>
+        </button>
+        <button id="btnToggleHud" class="btn btn-gold" title="开启后直接在游戏原界面标星，鼠标穿透">
+          ★ 星标:开
+        </button>
+        <div class="more-wrap pill-hide">
+          <button id="btnMoreMenu" class="btn btn-ghost" title="更多工具">⋯</button>
+          <div id="moreMenu" class="more-menu hidden">
+            <button id="btnInstallGsi" class="menu-item">🔌 安装/刷新官方 GSI</button>
+            <button id="btnDemoHud" class="menu-item">✨ 演示原位星标</button>
+            <button id="btnOpenShopModal" class="menu-item">🛒 手动评商店</button>
+            <button id="btnOpenManualPick" class="menu-item">🎴 手动三选一</button>
+            <label class="menu-item">
+              🖼 传图识别
+              <input id="fileUpload" type="file" accept="image/*" hidden />
+            </label>
+            <button id="btnCopySummaryTop" class="menu-item" disabled>📋 复制摘要 (\)</button>
+          </div>
+        </div>
+        <div class="win-controls" id="winControls">
+          <button id="btnPillMode" class="icon-btn" title="迷你悬浮条 / 展开">◫</button>
+          <button id="btnCompact" class="icon-btn pill-hide" title="窄侧栏 / 宽屏">⇄</button>
+          <button id="btnOpacity" class="icon-btn pill-hide" title="透明度 (=)">◐</button>
+          <button id="btnPin" class="icon-btn active pill-hide" title="置顶">📌</button>
+          <button id="btnHide" class="icon-btn" title="隐藏 ([)">—</button>
+          <button id="btnClose" class="icon-btn danger" title="退出">✕</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main-scroll">
+      <!-- 已选小队极简折叠条（分析完成后自动收成一行，省出 85% 画面给当前阶段） -->
+      <section id="squadMiniBar" class="mini-squad-bar hidden">
+        <div id="miniSquadAvatars" class="mini-avatars"></div>
+        <div class="mini-bar-right">
+          <select id="difficultySelectMini" class="select-sm" title="当前难度"></select>
+          <div id="routeTabsMini" class="route-pills"></div>
+          <button id="btnExpandRoster" class="btn btn-xs btn-ghost">✎ 换人</button>
+        </div>
+      </section>
+
+      <!-- 4 人小队选人区（初始显示，选好后自动收起，点 ✎ 换人随时展开） -->
+      <section id="rosterCard" class="card roster-card">
+        <div class="section-head">
+          <h2>小队 & 难度</h2>
+          <div class="roster-tools">
+            <select id="difficultySelect" class="select-sm"></select>
+            <select id="presetSquadSelect" class="select-sm"><option value="">推荐小队…</option></select>
+            <button id="btnClearRoster" class="btn btn-xs btn-ghost">清空</button>
+            <button id="btnAnalyze" class="btn btn-xs btn-primary">确定</button>
+          </div>
+        </div>
+        <div id="squadSlots" class="squad-slots"></div>
+        <div id="scanInfoBar" class="scan-info-bar hidden">
+          <span id="scanSummaryText"></span>
+          <button id="btnTogglePreview" class="btn btn-xs btn-ghost">标注图</button>
+        </div>
+        <div id="scanPreviewBox" class="scan-preview-box hidden">
+          <img id="scanPreviewImg" alt="识别标注" />
+        </div>
+      </section>
+
+      <!-- 空状态 -->
+      <section id="emptyState" class="empty-state">
+        <div class="empty-title">选英雄或按 <kbd>]</kbd> 直接识屏</div>
+        <div class="empty-actions">
+          <button id="btnDemoSquad" class="btn btn-primary">🧪 示例开荒队</button>
+          <button id="btnDemoHudEmpty" class="btn btn-gold">✨ 演示原位星标</button>
+          <button id="btnDemoShop" class="btn btn-ghost">🛒 示例商店</button>
+        </div>
+      </section>
+
+      <!-- 加载态 -->
+      <section id="loadingState" class="loading-state hidden">
+        <div class="spinner"></div>
+      </section>
+
+      <!-- 核心内容区：5 阶段模块，每阶段只展示当下要看的图标与短标签 -->
+      <div id="resultsWrap" class="results-wrap hidden">
+        <!-- 一行实时局势 + 流派渐进收束状态条 -->
+        <section id="situationBar" class="situation-bar">
+          <div class="sit-left">
+            <span id="sitStatusPill" class="pill pill-gold">探索期</span>
+            <span id="sitPriorityCmd" class="sit-cmd">--</span>
+          </div>
+          <div class="sit-right">
+            <div id="convProbsRow" class="conv-probs"></div>
+            <button id="btnLivesToggle" class="pill pill-good" style="cursor:pointer;" title="点击切换剩余免费复活次数（GSI连接时自动同步）">❤ 命:2</button>
+          </div>
+        </section>
+
+        <nav class="stage-bar" id="stageTabs">
+          <button class="stage-btn active" data-stage="pregame">⓪ 开局前</button>
+          <button class="stage-btn" data-stage="act1">① 一阶段</button>
+          <button class="stage-btn" data-stage="act2">② 二阶段</button>
+          <button class="stage-btn" data-stage="act3">③ 终局王</button>
+          <button class="stage-btn" data-stage="live">🛒 商店/选卡</button>
+        </nav>
+
+        <!-- ⓪ 开局前：只看 阵容速检 + 交易所前6步 + 技能加点 -->
+        <div class="stage-pane" data-pane="pregame">
+          <div class="mod-row-head">
+            <div id="roleChips" class="role-chips"></div>
+            <span id="squadGradeBadge" class="grade-chip">S</span>
+          </div>
+
+          <div class="two-col">
+            <section class="card mod-card">
+              <div class="card-head">
+                <h3>⚙ 交易所加点</h3>
+                <div class="roster-tools">
+                  <label class="inline-num">齿轮 <input id="cogBudgetInput" type="number" min="0" max="5000" step="20" value="200" /></label>
+                  <button class="btn btn-xs btn-ghost cog-preset" data-cogs="92">92</button>
+                  <button class="btn btn-xs btn-ghost cog-preset" data-cogs="150">150</button>
+                  <button class="btn btn-xs btn-ghost cog-preset" data-cogs="350">350</button>
+                </div>
+              </div>
+              <div id="exchangeStepsList" class="compact-list"></div>
+            </section>
+
+            <section class="card mod-card">
+              <div class="card-head">
+                <h3>⚡ 技能加点</h3>
+                <span id="skillFormulaShort" class="pill pill-gold">--</span>
+              </div>
+              <div id="skillSummaryCards" class="skill-chips-row"></div>
+              <div id="skillLevelsGrid" class="skill-levels-grid"></div>
+            </section>
+          </div>
+        </div>
+
+        <!-- ① 一阶段：只看 Act 1 必拿 5 件 + 一阶段 3 首领口诀 -->
+        <div class="stage-pane hidden" data-pane="act1">
+          <section class="card mod-card">
+            <div class="card-head">
+              <h3>① 一阶段优先拿</h3>
+              <span class="hint-mini">悬停看详情 · 点纪念品/散件标已持有</span>
+            </div>
+            <div id="act1ItemsGrid" class="icon-cards-grid"></div>
+          </section>
+
+          <section class="card mod-card">
+            <div class="card-head">
+              <h3>👹 一阶段首领口诀</h3>
+              <span id="act1WarnTag" class="pill pill-muted">15k 血量档</span>
+            </div>
+            <div id="act1BossList" class="boss-compact-list"></div>
+          </section>
+        </div>
+
+        <!-- ② 二阶段：只看 Act 2 成型 + 散件反推前3古董 + 二阶段 3 首领口诀 -->
+        <div class="stage-pane hidden" data-pane="act2">
+          <section class="card mod-card">
+            <div class="card-head">
+              <h3>② 二阶段核心目标</h3>
+              <span class="hint-mini">中期纪念品 & 技能强化</span>
+            </div>
+            <div id="act2ItemsGrid" class="icon-cards-grid"></div>
+          </section>
+
+          <section class="card mod-card">
+            <div class="card-head">
+              <h3>⚒ 散件反推古董（点亮已持有散件）</h3>
+              <span id="ownedMatCount" class="pill pill-gold">0 散件</span>
+            </div>
+            <div id="materialsTrackBar" class="mat-chips" style="margin-bottom:8px;"></div>
+            <div id="act2AntiquesGrid" class="antiques-compact-grid"></div>
+          </section>
+
+          <section class="card mod-card">
+            <div class="card-head">
+              <h3>👹 二阶段首领口诀</h3>
+              <span id="act2WarnTag" class="pill pill-muted">35k 血量档</span>
+            </div>
+            <div id="act2BossList" class="boss-compact-list"></div>
+          </section>
+        </div>
+
+        <!-- ③ 终局王：只看 成品古董/保命件 + 科里奥克奇 3 铁律 -->
+        <div class="stage-pane hidden" data-pane="act3">
+          <section class="card mod-card boss-iron-card">
+            <div class="card-head">
+              <h3>👹 终局王 · 傀儡之王科里奥克奇</h3>
+              <span id="act3BuybackBadge" class="pill pill-warn">买命留 500 金</span>
+            </div>
+            <div class="iron-rules">
+              <div class="iron-pill">🛡 <b>65 高护甲</b> · 物理补破甲/混伤</div>
+              <div class="iron-pill">🔦 <b>地暗停手</b> · 立刻进聚光圈</div>
+              <div class="iron-pill">📦 <b>队友被关</b> · 集火拆救人箱</div>
+            </div>
+          </section>
+
+          <div class="two-col">
+            <section class="card mod-card">
+              <div class="card-head">
+                <h3>⚒ 终局成品古董</h3>
+              </div>
+              <div id="act3AntiquesGrid" class="antiques-compact-grid single"></div>
+            </section>
+
+            <section class="card mod-card">
+              <div class="card-head">
+                <h3>🛡 保命 & 高难备选</h3>
+              </div>
+              <div id="act3DefenseGrid" class="icon-cards-grid compact"></div>
+            </section>
+          </div>
+        </div>
+
+        <!-- 🛒 商店 / 选卡：局内实时决策台 -->
+        <div class="stage-pane hidden" data-pane="live">
+          <!-- 商店实时决策 -->
+          <section class="card mod-card">
+            <div class="card-head">
+              <h3>🛒 商店性价比 & 刷不刷</h3>
+              <div class="roster-tools">
+                <label class="inline-num">金 <input id="shopGoldInput" type="number" min="0" max="50000" step="100" value="1500" /></label>
+                <label class="inline-num">免刷 <input id="shopFreeRerollInput" type="number" min="0" max="5" step="1" value="0" style="width:42px;" /></label>
+                <label class="inline-num">刷费 <input id="shopRerollCostInput" type="number" min="0" max="500" step="25" value="100" style="width:52px;" /></label>
+                <button id="btnEditShopShelf" class="btn btn-xs btn-gold">选货架</button>
+              </div>
+            </div>
+            <div id="shopVerdictCompact" class="verdict-strip">按 <kbd>]</kbd> 扫商店，或点「选货架」算性价比与刷不刷</div>
+            <div id="shopItemsGrid" class="icon-cards-grid"></div>
+            <div class="sub-label" style="margin-top:8px;">进店必买散件速查</div>
+            <div id="shopTopPicksBar" class="mat-chips"></div>
+          </section>
+
+          <!-- 三选一实时决策 -->
+          <section class="card mod-card">
+            <div class="card-head">
+              <h3>🎴 三选一实时打分</h3>
+              <div class="roster-tools">
+                <button id="btnReopenPickModal" class="btn btn-xs btn-purple">选三卡</button>
+                <button id="btnCopySummary" class="btn btn-xs btn-ghost">📋 复制摘要</button>
+              </div>
+            </div>
+            <div id="pickVerdictCompact" class="verdict-strip">三选一弹窗时按 <kbd>]</kbd> 自动原位标金星 ★</div>
+            <div id="pickCardsGrid" class="pick-cards-grid"></div>
+          </section>
+        </div>
+      </div>
+    </main>
+
+    <!-- 英雄选择弹窗 -->
+    <div id="heroModal" class="modal hidden">
+      <div class="modal-backdrop"></div>
+      <div class="modal-panel">
+        <div class="modal-head">
+          <h3 id="modalTitle">选英雄</h3>
+          <input id="heroSearchInput" type="text" placeholder="搜中/英文（飞机 / 冰女 / gyro）" autocomplete="off" />
+          <button id="btnCloseModal" class="icon-btn">✕</button>
+        </div>
+        <div id="heroPickerGrid" class="hero-picker-grid"></div>
+      </div>
+    </div>
+
+    <!-- 手动三选一弹窗 -->
+    <div id="pickModal" class="modal hidden">
+      <div class="modal-backdrop"></div>
+      <div class="modal-panel">
+        <div class="modal-head">
+          <h3>🎴 选 2–3 张卡对比</h3>
+          <input id="catalogSearchInput" type="text" placeholder="搜纪念品 / 强化 / 古董" autocomplete="off" />
+          <button id="btnClosePickModal" class="icon-btn">✕</button>
+        </div>
+        <div class="pick-selected-bar">
+          <div id="selectedPickChips" class="selected-pick-chips"></div>
+          <button id="btnRunManualPick" class="btn btn-primary btn-xs" disabled>打分</button>
+        </div>
+        <div id="catalogGrid" class="catalog-grid"></div>
+      </div>
+    </div>
+
+    <!-- 手动商店货架弹窗 -->
+    <div id="shopModal" class="modal hidden">
+      <div class="modal-backdrop"></div>
+      <div class="modal-panel">
+        <div class="modal-head">
+          <h3>🛒 选商店货架商品</h3>
+          <input id="shopCatalogSearch" type="text" placeholder="搜散件 / 古董 / 强化" autocomplete="off" />
+          <button id="btnCloseShopModal" class="icon-btn">✕</button>
+        </div>
+        <div class="pick-selected-bar">
+          <div id="selectedShopChips" class="selected-pick-chips"></div>
+          <div class="roster-tools">
+            <button id="btnFillDemoShop" class="btn btn-xs btn-ghost">模拟货架</button>
+            <button id="btnRunManualShop" class="btn btn-gold btn-xs" disabled>评估</button>
+          </div>
+        </div>
+        <div id="shopCatalogGrid" class="catalog-grid"></div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
