@@ -20,6 +20,8 @@ const state = {
   presetSquads: [],
   overlayMode: false,
   hudEnabled: true,
+  dpsHudEnabled: false,
+  damageSnapshot: null,
   squad: [null, null, null, null],
   myHeroId: null,
   difficulty: "clown",
@@ -73,11 +75,15 @@ async function bootstrap() {
     state.presetSquads = data.preset_squads || [];
     state.overlayMode = Boolean(data.overlay_mode);
     state.hudEnabled = Boolean(data.hud_enabled);
+    state.dpsHudEnabled = Boolean(data.dps_hud_enabled);
+    state.damageSnapshot = data.damage_snapshot || null;
     state.gsiStatus = data.gsi_status || null;
     state.gsiLive = data.gsi_live || null;
 
     updateHudToggleBtn();
+    updateDpsHudToggleBtn();
     updateGsiBadge();
+    if (state.damageSnapshot) renderDamagePanel(state.damageSnapshot);
 
     const diffHtml = state.difficulties.map((d) => `<option value="${d.id}">${d.name_zh}</option>`).join("");
     $("difficultySelect").innerHTML = diffHtml;
@@ -116,6 +122,20 @@ function connectEvents() {
   es.addEventListener("gsi_update", (ev) => {
     try {
       applyGsiUpdate(JSON.parse(ev.data));
+    } catch {}
+  });
+  es.addEventListener("damage_update", (ev) => {
+    try {
+      const snap = JSON.parse(ev.data);
+      state.damageSnapshot = snap;
+      renderDamagePanel(snap);
+    } catch {}
+  });
+  es.addEventListener("dps_hud_state", (ev) => {
+    try {
+      const d = JSON.parse(ev.data);
+      state.dpsHudEnabled = Boolean(d.enabled);
+      updateDpsHudToggleBtn();
     } catch {}
   });
 }
@@ -943,6 +963,84 @@ function bindEvents() {
     ]);
   };
 
+  // 伤害统计插件按钮
+  const openDamageWithDemo = async () => {
+    if (!state.lastAnalysis) {
+      state.squad = ["shredder", "gyrocopter", "lina", "crystal_maiden"].map((id) => ({ hero_id: id, source: "demo", confidence: 1.0 }));
+      state.myHeroId = "gyrocopter";
+      renderSlots();
+      await runAnalysis();
+    }
+    switchStage("damage");
+    const r = await (await fetch("/api/damage/demo", { method: "POST" })).json();
+    if (r.ok) {
+      state.damageSnapshot = r.damage;
+      state.dpsHudEnabled = Boolean(r.dps_hud_enabled);
+      updateDpsHudToggleBtn();
+      renderDamagePanel(r.damage);
+      showToast("已载入演示战斗数据并开启右上角悬浮伤害条（按 ; 随时显隐）", "success");
+    }
+  };
+  const toggleDpsHud = async () => {
+    const r = await (await fetch("/api/damage/toggle-hud", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: !state.dpsHudEnabled }),
+    })).json();
+    if (r.ok) {
+      state.dpsHudEnabled = Boolean(r.dps_hud_enabled);
+      updateDpsHudToggleBtn();
+      if (r.damage) {
+        state.damageSnapshot = r.damage;
+        renderDamagePanel(r.damage);
+      }
+      showToast(state.dpsHudEnabled ? "已开启游戏内悬浮伤害条（快捷键 ; ）" : "已关闭悬浮伤害条", "info");
+    }
+  };
+  $("btnToggleDpsHud").onclick = toggleDpsHud;
+  $("btnDpsTogglePane").onclick = toggleDpsHud;
+  $("btnDemoDpsEmpty").onclick = openDamageWithDemo;
+  $("btnDemoDpsMenu").onclick = () => {
+    $("moreMenu").classList.add("hidden");
+    openDamageWithDemo();
+  };
+  $("btnDpsDemo").onclick = openDamageWithDemo;
+  $("btnDpsReset").onclick = async () => {
+    const r = await (await fetch("/api/damage/reset", { method: "POST" })).json();
+    if (r.ok) {
+      state.damageSnapshot = r.damage;
+      renderDamagePanel(r.damage);
+      showToast("已清零伤害统计", "info");
+    }
+  };
+  $("btnDpsNewRound").onclick = async () => {
+    const r = await (await fetch("/api/damage/new-round", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) })).json();
+    if (r.ok) {
+      state.damageSnapshot = r.damage;
+      renderDamagePanel(r.damage);
+      showToast("已归档当前波次并开启新一波伤害分段", "success");
+    }
+  };
+  $("btnDpsCopyReport").onclick = async () => {
+    const r = await (await fetch("/api/damage/copy-report", { method: "POST" })).json();
+    showToast(r.ok ? "已复制小队伤害战报，可直接 Ctrl+V 发进队内聊天！" : "复制失败", r.ok ? "success" : "error");
+  };
+  $("btnToggleCombatLog").onclick = async () => {
+    const cur = Boolean(state.damageSnapshot?.combatlog?.enabled);
+    const r = await (await fetch("/api/damage/combatlog", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: !cur }),
+    })).json();
+    if (r.ok) {
+      if (state.damageSnapshot) {
+        state.damageSnapshot.combatlog = r.combatlog;
+        renderDamagePanel(state.damageSnapshot);
+      }
+      showToast(r.combatlog.enabled ? `已开启 CombatLog 监听：${r.combatlog.path || "等待文件"}` : "已暂停 CombatLog 监听", "info");
+    }
+  };
+
   // 齿轮预算
   $("cogBudgetInput").onchange = (e) => {
     state.cogBudget = Math.max(0, Number(e.target.value || 0));
@@ -1032,6 +1130,127 @@ function bindEvents() {
   };
   $("btnHide").onclick = () => window.pywebview?.api?.hide_window();
   $("btnClose").onclick = () => window.pywebview?.api?.close_app();
+}
+
+function updateDpsHudToggleBtn() {
+  const b1 = $("btnToggleDpsHud");
+  const b2 = $("btnDpsTogglePane");
+  if (b1) {
+    b1.textContent = state.dpsHudEnabled ? "⚔ 伤害条:开" : "⚔ 伤害条:关";
+    b1.className = state.dpsHudEnabled ? "btn btn-gold pill-hide" : "btn btn-ghost pill-hide";
+  }
+  if (b2) {
+    b2.textContent = state.dpsHudEnabled ? "悬浮条:开 (;)" : "悬浮条:关 (;)";
+  }
+}
+
+function renderDamagePanel(snap) {
+  if (!snap) return;
+  const setT = (id, txt) => { const el = $(id); if (el) el.textContent = txt; };
+  setT("dpsValLive", `${snap.live_dps_str || "0"}/s`);
+  setT("dpsValPeak", `峰值 ${snap.peak_dps_str || "0"}/s`);
+  setT("dpsValTotal", snap.total_damage_str || "0");
+  setT("dpsValAvg", `场均 ${snap.avg_dps_str || "0"}/s`);
+  setT("dpsValTaken", snap.damage_taken_str || "0");
+  setT("dpsValKills", `击杀 ${snap.kills || 0} · 死 ${snap.deaths || 0}`);
+  setT("dpsValHeal", snap.healing_done_str || "0");
+  setT("dpsValGpm", `GPM ${snap.gpm || 0}`);
+
+  const sec = Number(snap.elapsed_sec || 0);
+  const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+  const ss = String(sec % 60).padStart(2, "0");
+  setT("dpsElapsedTag", `${mm}:${ss}${snap.demo_mode ? " · 演示" : ""}`);
+
+  const srcs = [];
+  if (snap.sources?.gsi) srcs.push("GSI 实时流");
+  if (snap.sources?.combatlog) srcs.push("CombatLog");
+  if (snap.sources?.ocr) srcs.push("OCR 战绩");
+  setT("dpsSourceBadges", srcs.length ? `已接入: ${srcs.join(" + ")}` : "等待 GSI / CombatLog 数据（可点「演示」预览）");
+
+  const clBtn = $("btnToggleCombatLog");
+  if (clBtn) {
+    const clOn = Boolean(snap.combatlog?.enabled);
+    clBtn.textContent = clOn ? "CombatLog:开" : "CombatLog:关";
+    clBtn.className = clOn ? "btn btn-xs btn-gold" : "btn btn-xs btn-ghost";
+  }
+
+  // SVG 45 秒 DPS 折线图
+  const svg = $("dpsSparkSvg");
+  if (svg) {
+    const ptsArr = snap.sparkline || [];
+    const maxV = Math.max(1, ...ptsArr);
+    if (ptsArr.length >= 2 && Math.max(...ptsArr) > 0) {
+      const coords = ptsArr.map((v, i) => {
+        const x = (i / (ptsArr.length - 1)) * 450;
+        const y = 60 - (v / maxV) * 54;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      });
+      const poly = `0,62 ${coords.join(" ")} 450,62`;
+      svg.innerHTML = `<polygon points="${poly}" fill="rgba(255,212,76,0.16)" /><polyline points="${coords.join(" ")}" fill="none" stroke="#ffd84e" stroke-width="2.2" />`;
+    } else {
+      svg.innerHTML = `<text x="225" y="36" text-anchor="middle" fill="#7c8aa6" font-size="11">进入战斗后实时绘制 DPS 趋势曲线</text>`;
+    }
+  }
+
+  // 小队排行进度条
+  const pWrap = $("dpsPlayersBars");
+  if (pWrap) {
+    const players = snap.players || [];
+    if (!players.length) {
+      pWrap.innerHTML = `<div class="hint-mini">暂无伤害数据，开局后 GSI 将自动同步（或点右上「演示」体验）。</div>`;
+    } else {
+      const maxD = Math.max(1, ...players.map((p) => Number(p.damage || 0)));
+      const tones = ["gold", "green", "blue", "purple"];
+      pWrap.innerHTML = players.map((p, i) => {
+        const pct = Math.min(100, Math.round((Number(p.damage || 0) / maxD) * 100));
+        const tone = p.is_self ? "gold" : tones[(i % 3) + 1];
+        return `<div class="dps-bar-row">
+          <div class="dps-bar-fill tone-${tone}" style="width:${pct}%"></div>
+          <span class="dps-bar-name">${p.name}</span>
+          <span class="dps-bar-val">${p.damage_str} · ${Math.round(p.dps || 0)}/s (${p.share_pct}%)</span>
+        </div>`;
+      }).join("");
+    }
+  }
+
+  // 技能/装备拆解条
+  const sWrap = $("dpsSkillsBars");
+  if (sWrap) {
+    const skills = snap.skills || [];
+    if (!skills.length) {
+      sWrap.innerHTML = `<div class="hint-mini">未检测到 CombatLog 技能明细（仅 GSI 模式下已正常统计总伤害/承伤/回血）。</div>`;
+    } else {
+      const maxS = Math.max(1, ...skills.map((k) => Number(k.damage || 0)));
+      const tones = ["gold", "green", "blue", "purple"];
+      sWrap.innerHTML = skills.map((k, i) => {
+        const pct = Math.min(100, Math.round((Number(k.damage || 0) / maxS) * 100));
+        return `<div class="dps-bar-row">
+          <div class="dps-bar-fill tone-${tones[i % tones.length]}" style="width:${pct}%"></div>
+          <span class="dps-bar-name">${k.name}</span>
+          <span class="dps-bar-val">${k.damage_str} · ${k.hits}次 (${k.share_pct}%)</span>
+        </div>`;
+      }).join("");
+    }
+  }
+
+  // 波次/首领战分段历史
+  const rWrap = $("dpsRoundsList");
+  if (rWrap) {
+    const rounds = snap.rounds || [];
+    if (!rounds.length) {
+      rWrap.innerHTML = `<div class="hint-mini">尚无归档波次。打完首领点「新回合」即可记录该场战斗输出。</div>`;
+    } else {
+      rWrap.innerHTML = rounds.slice().reverse().map((rd) =>
+        `<div class="dps-round-item">
+          <b>${rd.label}</b>
+          <span>总伤 ${rd.damage >= 1000 ? (rd.damage / 1000).toFixed(1) + "k" : rd.damage}</span>
+          <span>DPS ${Math.round(rd.dps)}/s</span>
+          <span>峰值 ${Math.round(rd.peak_dps)}/s</span>
+          <span>耗时 ${rd.duration_sec}s</span>
+        </div>`
+      ).join("");
+    }
+  }
 }
 
 window.addEventListener("DOMContentLoaded", () => {

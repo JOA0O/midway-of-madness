@@ -136,7 +136,7 @@ def parse_gsi_payload(
     game_state = str(map_info.get("game_state") or "")
     clock_time = int(map_info.get("clock_time") or 0)
 
-    # 英雄 ID 映射
+    # 英雄 ID 映射与实时血量/蓝量（用于伤害统计插件的实时承伤与回血追踪）
     raw_hero = str(hero_info.get("name") or "")
     hid_cand = _strip_prefix(raw_hero, "npc_dota_hero_")
     hero_id = hid_cand if hid_cand in known_hero_ids else None
@@ -144,9 +144,12 @@ def parse_gsi_payload(
     alive = bool(hero_info.get("alive", True))
     hp_pct = int(hero_info.get("health_percent") or 100)
     mana_pct = int(hero_info.get("mana_percent") or 100)
+    health = int(hero_info.get("health") or 0)
+    max_health = int(hero_info.get("max_health") or 0)
     ability_points = int(hero_info.get("ability_points") or 0)
 
-    # 实时精确金币与阵亡/击杀战况
+    # 实时精确金币与战绩/伤害数据
+    match_id = str(map_info.get("matchid") or "")
     gold = player_info.get("gold")
     if gold is None:
         g_rel = player_info.get("gold_reliable")
@@ -156,7 +159,57 @@ def parse_gsi_payload(
     gold_val = int(gold) if gold is not None else None
     deaths = int(player_info.get("deaths") or 0)
     kills = int(player_info.get("kills") or 0)
+    assists = int(player_info.get("assists") or 0)
+    last_hits = int(player_info.get("last_hits") or 0)
+    gpm = int(player_info.get("gpm") or 0)
+    xpm = int(player_info.get("xpm") or 0)
+    net_worth = int(player_info.get("net_worth") or 0)
+    hero_damage = int(
+        player_info.get("hero_damage")
+        or player_info.get("total_damage")
+        or player_info.get("damage")
+        or 0
+    )
+    player_name = str(player_info.get("name") or "")
     est_lives_left = max(0, 2 - deaths)
+
+    # 解析多玩家数据（当 GSI 包含 allplayers 或 player.team2/team3 时提取 4 人小队伤害与击杀）
+    all_players_out: List[Dict[str, Any]] = []
+    raw_all_p = payload.get("allplayers")
+    if isinstance(raw_all_p, dict):
+        for pkey, pv in raw_all_p.items():
+            if not isinstance(pv, dict):
+                continue
+            pname = str(pv.get("name") or pkey)
+            pdmg = int(pv.get("hero_damage") or pv.get("total_damage") or pv.get("damage") or 0)
+            all_players_out.append({
+                "slot": str(pkey),
+                "name": pname,
+                "hero_id": _strip_prefix(str(pv.get("hero_name") or ""), "npc_dota_hero_") or None,
+                "damage": pdmg,
+                "kills": int(pv.get("kills") or 0),
+                "deaths": int(pv.get("deaths") or 0),
+                "assists": int(pv.get("assists") or 0),
+                "gpm": int(pv.get("gpm") or 0),
+                "is_self": bool(player_name and pname == player_name),
+            })
+    elif isinstance(player_info.get("team2"), dict):
+        for pkey, pv in player_info["team2"].items():
+            if not isinstance(pv, dict):
+                continue
+            pname = str(pv.get("name") or pkey)
+            pdmg = int(pv.get("hero_damage") or pv.get("total_damage") or pv.get("damage") or 0)
+            all_players_out.append({
+                "slot": str(pkey),
+                "name": pname,
+                "hero_id": None,
+                "damage": pdmg,
+                "kills": int(pv.get("kills") or 0),
+                "deaths": int(pv.get("deaths") or 0),
+                "assists": int(pv.get("assists") or 0),
+                "gpm": int(pv.get("gpm") or 0),
+                "is_self": bool(player_name and pname == player_name),
+            })
 
     # 扫描 6 格主物品栏 + 3 格背包 + 中立/古董槽 + 储藏处
     owned_materials: List[str] = []
@@ -211,6 +264,7 @@ def parse_gsi_payload(
     return {
         "connected": True,
         "updated_at": int(time.time()),
+        "match_id": match_id,
         "game_state": game_state,
         "clock_time": clock_time,
         "hero_id": hero_id,
@@ -220,9 +274,19 @@ def parse_gsi_payload(
         "alive": alive,
         "hp_pct": hp_pct,
         "mana_pct": mana_pct,
+        "health": health,
+        "max_health": max_health,
         "gold": gold_val,
         "deaths": deaths,
         "kills": kills,
+        "assists": assists,
+        "last_hits": last_hits,
+        "gpm": gpm,
+        "xpm": xpm,
+        "net_worth": net_worth,
+        "hero_damage": hero_damage,
+        "player_name": player_name,
+        "all_players": all_players_out,
         "estimated_lives_left": est_lives_left,
         "owned_materials": owned_materials,
         "owned_antiques": owned_antiques,
@@ -296,6 +360,7 @@ def build_gsi_cfg_content(port: int = 17421) -> str:
         '        "hero"          "1"\n'
         '        "abilities"     "1"\n'
         '        "items"         "1"\n'
+        '        "allplayers"    "1"\n'
         "    }\n"
         "}\n"
     )

@@ -24,11 +24,15 @@
         <button id="btnToggleHud" class="btn btn-gold" title="开启后直接在游戏原界面标星，鼠标穿透">
           ★ 星标:开
         </button>
+        <button id="btnToggleDpsHud" class="btn btn-ghost pill-hide" title="开启/关闭游戏内右上角透明悬浮伤害条（快捷键 ; ）">
+          ⚔ 伤害条:关
+        </button>
         <div class="more-wrap pill-hide">
           <button id="btnMoreMenu" class="btn btn-ghost" title="更多工具">⋯</button>
           <div id="moreMenu" class="more-menu hidden">
             <button id="btnInstallGsi" class="menu-item">🔌 安装/刷新官方 GSI</button>
             <button id="btnDemoHud" class="menu-item">✨ 演示原位星标</button>
+            <button id="btnDemoDpsMenu" class="menu-item">⚔ 演示伤害统计</button>
             <button id="btnOpenShopModal" class="menu-item">🛒 手动评商店</button>
             <button id="btnOpenManualPick" class="menu-item">🎴 手动三选一</button>
             <label class="menu-item">
@@ -88,6 +92,7 @@
           <button id="btnDemoSquad" class="btn btn-primary">🧪 示例开荒队</button>
           <button id="btnDemoHudEmpty" class="btn btn-gold">✨ 演示原位星标</button>
           <button id="btnDemoShop" class="btn btn-ghost">🛒 示例商店</button>
+          <button id="btnDemoDpsEmpty" class="btn btn-ghost">⚔ 伤害统计演示</button>
         </div>
       </section>
 
@@ -116,6 +121,7 @@
           <button class="stage-btn" data-stage="act2">② 二阶段</button>
           <button class="stage-btn" data-stage="act3">③ 终局王</button>
           <button class="stage-btn" data-stage="live">🛒 商店/选卡</button>
+          <button class="stage-btn" data-stage="damage">⚔ 伤害统计</button>
         </nav>
 
         <!-- ⓪ 开局前：只看 阵容速检 + 交易所前6步 + 技能加点 -->
@@ -258,6 +264,66 @@
             </div>
             <div id="pickVerdictCompact" class="verdict-strip">三选一弹窗时按 <kbd>]</kbd> 自动原位标金星 ★</div>
             <div id="pickCardsGrid" class="pick-cards-grid"></div>
+          </section>
+        </div>
+
+        <!-- ⚔ 伤害统计插件（VAC 安全：GSI 实时流 + 可选 CombatLog 技能拆解 + 悬浮透明 DPS 条） -->
+        <div class="stage-pane hidden" data-pane="damage">
+          <section class="card mod-card">
+            <div class="card-head">
+              <h3>⚔ 实时伤害统计插件</h3>
+              <div class="roster-tools">
+                <button id="btnDpsTogglePane" class="btn btn-xs btn-gold" title="快捷键 ; 随时开关游戏内透明悬浮伤害条">悬浮条 (;)</button>
+                <button id="btnDpsDemo" class="btn btn-xs btn-ghost">演示</button>
+                <button id="btnDpsNewRound" class="btn btn-xs btn-ghost" title="归档当前波次/首领战并开启新分段">新回合</button>
+                <button id="btnDpsReset" class="btn btn-xs btn-ghost">清零</button>
+                <button id="btnDpsCopyReport" class="btn btn-xs btn-primary">📋 复制战报</button>
+              </div>
+            </div>
+
+            <div class="dps-kpi-grid" id="dpsKpiGrid">
+              <div class="dps-kpi"><span class="dps-kpi-lbl">实时 DPS</span><b id="dpsValLive" class="dps-kpi-val gold">0/s</b><small id="dpsValPeak">峰值 0/s</small></div>
+              <div class="dps-kpi"><span class="dps-kpi-lbl">总输出</span><b id="dpsValTotal" class="dps-kpi-val">0</b><small id="dpsValAvg">场均 0/s</small></div>
+              <div class="dps-kpi"><span class="dps-kpi-lbl">实时承伤</span><b id="dpsValTaken" class="dps-kpi-val warn">0</b><small id="dpsValKills">击杀 0 · 死 0</small></div>
+              <div class="dps-kpi"><span class="dps-kpi-lbl">有效回血</span><b id="dpsValHeal" class="dps-kpi-val good">0</b><small id="dpsValGpm">GPM 0</small></div>
+            </div>
+
+            <div class="dps-spark-wrap">
+              <div class="dps-spark-head">
+                <span>近 45 秒 DPS 实时曲线</span>
+                <span id="dpsSourceBadges" class="dps-sources">等待 GSI / CombatLog 数据…</span>
+              </div>
+              <svg id="dpsSparkSvg" class="dps-spark-svg" viewBox="0 0 450 64" preserveAspectRatio="none"></svg>
+            </div>
+          </section>
+
+          <div class="two-col">
+            <section class="card mod-card">
+              <div class="card-head">
+                <h3>🏆 小队伤害排行</h3>
+                <span id="dpsElapsedTag" class="hint-mini">00:00</span>
+              </div>
+              <div id="dpsPlayersBars" class="dps-bars-list"></div>
+            </section>
+
+            <section class="card mod-card">
+              <div class="card-head">
+                <h3>🔥 技能 / 装备伤害拆解</h3>
+                <button id="btnToggleCombatLog" class="btn btn-xs btn-ghost" title="监听 Dota 2 官方 combatlog.txt 获取逐技能伤害明细">CombatLog:关</button>
+              </div>
+              <div id="dpsSkillsBars" class="dps-bars-list"></div>
+              <div id="dpsCombatLogHint" class="hint-mini" style="margin-top:6px;">
+                提示：在 Dota 2 控制台输入 <code>dota_combatlog_file "combatlog.txt"</code> 并开启监听，可解锁每个技能/装备的精准伤害占比（100% VAC 安全）。
+              </div>
+            </section>
+          </div>
+
+          <section class="card mod-card" id="dpsRoundsCard">
+            <div class="card-head">
+              <h3>📜 波次 / 首领战分段记录</h3>
+              <span class="hint-mini">打完首领点「新回合」可对比每关 DPS</span>
+            </div>
+            <div id="dpsRoundsList" class="dps-rounds-list"></div>
           </section>
         </div>
       </div>

@@ -193,10 +193,10 @@ h2, h3 { font-size: 13px; font-weight: 800; color: #f5ecdc; }
 .conv-pill { font-size: 10.5px; padding: 1px 6px; border-radius: 99px; background: #1a2233; color: var(--text-dim); border: 1px solid var(--border); }
 .conv-pill.top { background: var(--gold-soft); border-color: var(--border-gold); color: #fae7bd; font-weight: 800; }
 
-/* 5 阶段步进导航条 */
+/* 6 阶段步进导航条（含伤害统计插件） */
 .results-wrap { display: flex; flex-direction: column; gap: 9px; }
 .stage-bar {
-  display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px;
+  display: grid; grid-template-columns: repeat(6, 1fr); gap: 5px;
   padding: 4px; border-radius: 9px; background: #101521; border: 1px solid var(--border);
 }
 .stage-btn {
@@ -369,9 +369,71 @@ h2, h3 { font-size: 13px; font-weight: 800; color: #f5ecdc; }
 .toast-warn { background: #3b2d14; border-color: var(--gold); color: #ffe7b0; }
 .toast-error { background: #3d181c; border-color: var(--danger); color: #ffc2c2; }
 
+/* ── 实时伤害统计插件 (Details!-style) ── */
+.dps-kpi-grid {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; margin-bottom: 9px;
+}
+.dps-kpi {
+  padding: 8px 10px; border-radius: 8px; background: #101624; border: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.dps-kpi.accent-gold { border-color: var(--border-gold); background: linear-gradient(135deg, rgba(232,188,96,0.12), #101624); }
+.dps-kpi.accent-red { border-color: rgba(239,95,95,0.42); background: linear-gradient(135deg, rgba(239,95,95,0.11), #101624); }
+.dps-kpi.accent-green { border-color: rgba(52,201,142,0.40); background: linear-gradient(135deg, rgba(52,201,142,0.10), #101624); }
+.dps-kpi-label { font-size: 10.5px; color: var(--text-muted); font-weight: 700; }
+.dps-kpi-val { font-size: 17px; font-weight: 900; color: #f6eedc; letter-spacing: 0.2px; }
+.dps-kpi-sub { font-size: 10.5px; color: var(--text-dim); }
+
+.dps-spark-wrap {
+  padding: 7px 10px; border-radius: 8px; background: #0d121d; border: 1px solid var(--border);
+}
+.dps-spark-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 11px; color: var(--text-dim); margin-bottom: 4px;
+}
+.dps-spark-svg { width: 100%; height: 68px; display: block; }
+
+.dps-bars-list { display: flex; flex-direction: column; gap: 6px; }
+.dps-bar-row {
+  position: relative; overflow: hidden; border-radius: 6px; padding: 6px 9px;
+  background: #101624; border: 1px solid rgba(255,255,255,0.06);
+}
+.dps-bar-row.is-me { border-color: var(--border-gold); }
+.dps-bar-fill {
+  position: absolute; top: 0; left: 0; bottom: 0; opacity: 0.26; pointer-events: none;
+  transition: width 0.25s ease;
+}
+.dps-bar-inner {
+  position: relative; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.dps-bar-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.dps-rank { font-size: 11px; font-weight: 900; color: var(--gold); width: 16px; text-align: center; flex-shrink: 0; }
+.dps-name { font-size: 12px; font-weight: 800; color: #f4ecdc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dps-sub-tag { font-size: 10px; color: var(--text-dim); padding: 0 5px; border-radius: 4px; background: rgba(255,255,255,0.06); }
+.dps-bar-right { display: flex; align-items: center; gap: 7px; font-size: 11.5px; font-weight: 800; white-space: nowrap; }
+.dps-val { color: #fae7bd; }
+.dps-dps { color: #67d6ff; font-size: 11px; }
+.dps-pct { color: var(--text-dim); font-size: 11px; min-width: 36px; text-align: right; }
+
+.dps-combatlog-hint {
+  margin-top: 7px; padding: 6px 8px; border-radius: 6px; background: #0e1420;
+  border: 1px dashed rgba(232,188,96,0.3); font-size: 11px; color: var(--text-dim); line-height: 1.5;
+}
+.dps-combatlog-hint code {
+  padding: 1px 5px; border-radius: 4px; background: #192235; color: #fae7bd; font-family: Consolas, monospace;
+}
+.dps-rounds-list { display: flex; flex-direction: column; gap: 5px; }
+.dps-round-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 6px 9px; border-radius: 6px; background: #101624; border: 1px solid var(--border); font-size: 11.5px;
+}
+.dps-round-title { font-weight: 800; color: #f5ecdc; }
+.dps-round-meta { display: flex; align-items: center; gap: 8px; color: var(--text-dim); font-size: 11px; }
+
 @media (max-width: 720px) {
   .two-col, .iron-rules { grid-template-columns: 1fr; }
-  .stage-bar { grid-template-columns: repeat(5, 1fr); }
+  .dps-kpi-grid { grid-template-columns: repeat(2, 1fr); }
+  .stage-bar { grid-template-columns: repeat(3, 1fr); }
   .stage-btn { font-size: 11px; padding: 5px 2px; }
 }
 @media (max-width: 480px) {

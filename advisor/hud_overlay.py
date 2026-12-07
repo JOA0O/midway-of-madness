@@ -1431,3 +1431,334 @@ class TransparentHudOverlay:
             gdi32.DeleteObject(hbmp)
             gdi32.DeleteDC(mem_dc)
             user32.ReleaseDC(None, screen_dc)
+
+
+# ------------------------------------------------------------------
+# 独立轻量悬浮伤害统计条 HUD（WoW Details! 风格，鼠标穿透，快捷键 ; 显隐）
+# ------------------------------------------------------------------
+def render_dps_hud_canvas(snapshot: Dict[str, Any], screen_h: int = 1080) -> Image.Image:
+    """绘制右上角半透明紧凑型实时伤害统计与 DPS 趋势浮窗（32-bit RGBA）。"""
+    s = max(1.0, min(1.8, float(screen_h) / 1080.0))
+    pw = int(round(290 * s))
+    pad_x = int(round(11 * s))
+    pad_y = int(round(10 * s))
+    hdr_h = int(round(40 * s))
+    bar_h = int(round(22 * s))
+    bar_gap = int(round(5 * s))
+    spark_h = int(round(34 * s))
+    foot_h = int(round(24 * s))
+
+    players = (snapshot.get("players") or [])[:4]
+    skills = (snapshot.get("skills") or [])[:4]
+    # 若仅单人且有技能明细则展示技能伤害条，否则展示小队成员排行（无数据时展示自身 3 项生存/输出条）
+    rows: List[Tuple[str, str, float, Tuple[int, int, int, int]]] = []
+    bar_colors = [
+        (255, 206, 68, 225),   # 金（自身/第一）
+        (72, 224, 158, 215),   # 翠绿
+        (86, 186, 255, 215),   # 天蓝
+        (192, 134, 255, 215),  # 紫罗兰
+    ]
+    if len(players) >= 2:
+        max_v = max(1, max(int(p.get("damage", 0)) for p in players))
+        for idx, p in enumerate(players):
+            dmg = int(p.get("damage", 0))
+            lbl = str(p.get("name") or "队友")
+            val_txt = f"{p.get('damage_str', '0')} ({p.get('share_pct', 0):.0f}%)"
+            col = bar_colors[0] if p.get("is_self") else bar_colors[(idx % 3) + 1]
+            rows.append((lbl, val_txt, dmg / float(max_v), col))
+    elif skills:
+        max_v = max(1, max(int(sk.get("damage", 0)) for sk in skills))
+        for idx, sk in enumerate(skills):
+            dmg = int(sk.get("damage", 0))
+            lbl = str(sk.get("name") or "技能")
+            val_txt = f"{sk.get('damage_str', '0')} ({sk.get('share_pct', 0):.0f}%)"
+            rows.append((lbl, val_txt, dmg / float(max_v), bar_colors[idx % len(bar_colors)]))
+    else:
+        # GSI 单人开箱模式：清晰展示「总伤害 / 实时承伤 / 有效回血」3 根条
+        td = int(snapshot.get("total_damage") or 0)
+        tk = int(snapshot.get("damage_taken") or 0)
+        hl = int(snapshot.get("healing_done") or 0)
+        max_v = max(1, td, tk, hl)
+        rows = [
+            ("总输出", f"{snapshot.get('total_damage_str', '0')} ({snapshot.get('avg_dps_str', '0')}/s)", td / float(max_v), bar_colors[0]),
+            ("实时承伤", f"{snapshot.get('damage_taken_str', '0')}", tk / float(max_v), (248, 108, 108, 215)),
+            ("回血/吸血", f"{snapshot.get('healing_done_str', '0')}", hl / float(max_v), bar_colors[1]),
+        ]
+
+    body_h = len(rows) * bar_h + max(0, len(rows) - 1) * bar_gap
+    ph = pad_y * 2 + hdr_h + body_h + int(round(10 * s)) + spark_h + int(round(8 * s)) + foot_h
+
+    canvas = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+
+    # 暗金磨砂面板底
+    draw.rounded_rectangle([2, 2, pw - 2, ph - 2], radius=int(round(11 * s)), fill=(10, 14, 22, 224), outline=(235, 196, 90, 195), width=max(2, int(round(1.6 * s))))
+
+    f_hdr = _get_font(int(round(13 * s)), bold=True)
+    f_dps = _get_font(int(round(16 * s)), bold=True)
+    f_row = _get_font(int(round(11 * s)), bold=True)
+    f_sub = _get_font(int(round(10 * s)), bold=False)
+
+    ix0, ix1 = pad_x, pw - pad_x
+    iw = ix1 - ix0
+
+    # 顶栏：状态绿点 + 标题 + 右侧实时 DPS 大字
+    y = pad_y
+    dot_r = max(3, int(round(3.5 * s)))
+    dot_col = (72, 240, 166, 255) if snapshot.get("active") else (140, 152, 174, 220)
+    draw.ellipse([ix0, y + int(round(5 * s)), ix0 + dot_r * 2, y + int(round(5 * s)) + dot_r * 2], fill=dot_col)
+    mode_tag = " [演示]" if snapshot.get("demo_mode") else ""
+    draw.text((ix0 + dot_r * 2 + int(round(6 * s)), y), f"伤害统计{mode_tag}", fill=(255, 240, 192, 255), font=f_hdr)
+
+    dps_txt = f"{snapshot.get('live_dps_str', '0')}/s"
+    dtb = draw.textbbox((0, 0), dps_txt, font=f_dps)
+    draw.text((ix1 - (dtb[2] - dtb[0]), y - int(round(2 * s))), dps_txt, fill=(255, 218, 76, 255), font=f_dps)
+
+    sec_e = int(snapshot.get("elapsed_sec") or 0)
+    mm, ss = divmod(sec_e, 60)
+    sub_left = f"{mm:02d}:{ss:02d} · 峰值 {snapshot.get('peak_dps_str', '0')}/s"
+    draw.text((ix0, y + int(round(20 * s))), sub_left, fill=(172, 186, 208, 235), font=f_sub)
+    draw.line([(ix0, y + hdr_h - int(round(4 * s))), (ix1, y + hdr_h - int(round(4 * s)))], fill=(235, 196, 90, 80), width=1)
+
+    # 进度条区
+    y += hdr_h
+    for lbl, val_txt, ratio, col in rows:
+        y0, y1 = y, y + bar_h
+        draw.rounded_rectangle([ix0, y0, ix1, y1], radius=int(round(4 * s)), fill=(22, 28, 40, 215))
+        fill_w = max(int(round(4 * s)), int(round(iw * max(0.0, min(1.0, ratio))))) if ratio > 0 else 0
+        if fill_w > 0:
+            bar_bg = (col[0] // 3, col[1] // 3, col[2] // 3, 215)
+            draw.rounded_rectangle([ix0, y0, ix0 + fill_w, y1], radius=int(round(4 * s)), fill=bar_bg)
+            draw.rounded_rectangle([ix0, y0, ix0 + max(3, int(round(3 * s))), y1], radius=2, fill=col)
+
+        vtb = draw.textbbox((0, 0), val_txt, font=f_sub)
+        vw, vh = vtb[2] - vtb[0], vtb[3] - vtb[1]
+        draw.text((ix1 - vw - int(round(5 * s)), y0 + (bar_h - vh) // 2 - vtb[1]), val_txt, fill=(246, 248, 255, 250), font=f_sub)
+
+        max_lw = max(24, iw - vw - int(round(18 * s)))
+        disp = lbl
+        ltb = draw.textbbox((0, 0), disp, font=f_row)
+        while len(disp) > 2 and (ltb[2] - ltb[0]) > max_lw:
+            disp = disp[:-1]
+            ltb = draw.textbbox((0, 0), disp + "…", font=f_row)
+        if disp != lbl:
+            disp += "…"
+        ltb = draw.textbbox((0, 0), disp, font=f_row)
+        draw.text((ix0 + int(round(7 * s)), y0 + (bar_h - (ltb[3] - ltb[1])) // 2 - ltb[1]), disp, fill=(240, 244, 252, 255), font=f_row)
+        y += bar_h + bar_gap
+
+    # 近 45 秒 DPS 实时趋势折线图
+    y += int(round(5 * s))
+    sp_y0, sp_y1 = y, y + spark_h
+    draw.rounded_rectangle([ix0, sp_y0, ix1, sp_y1], radius=int(round(4 * s)), fill=(16, 20, 30, 205), outline=(72, 86, 114, 120), width=1)
+    spark = list(snapshot.get("sparkline") or [])
+    if len(spark) >= 2 and max(spark) > 0:
+        max_sp = float(max(spark))
+        pts = []
+        n_sp = len(spark)
+        for i_sp, val_sp in enumerate(spark):
+            px = ix0 + 3 + (iw - 6) * (i_sp / float(n_sp - 1))
+            py = sp_y1 - 3 - (spark_h - 6) * (float(val_sp) / max_sp)
+            pts.append((px, py))
+        poly = [(pts[0][0], sp_y1 - 2)] + pts + [(pts[-1][0], sp_y1 - 2)]
+        draw.polygon(poly, fill=(255, 206, 68, 42))
+        draw.line(pts, fill=(255, 216, 78, 245), width=max(2, int(round(1.8 * s))))
+    else:
+        htb = draw.textbbox((0, 0), "等待战斗数据… (按 ; 显隐)", font=f_sub)
+        draw.text((ix0 + (iw - (htb[2] - htb[0])) // 2, sp_y0 + (spark_h - (htb[3] - htb[1])) // 2 - htb[1]), "等待战斗数据… (按 ; 显隐)", fill=(138, 152, 176, 210), font=f_sub)
+
+    # 底部核心战绩条
+    y = sp_y1 + int(round(6 * s))
+    foot_txt = (
+        f"击杀 {snapshot.get('kills', 0)}  ·  承伤 {snapshot.get('damage_taken_str', '0')}  ·  "
+        f"回血 {snapshot.get('healing_done_str', '0')}  ·  GPM {snapshot.get('gpm', 0)}"
+    )
+    draw.text((ix0, y + int(round(2 * s))), foot_txt, fill=(192, 206, 228, 240), font=f_sub)
+    return canvas
+
+
+class FloatingDpsHud:
+    """独立线程管理的常驻透明鼠标穿透 DPS 伤害条（与商店星标/合成树自动避让）。"""
+
+    CLASS_NAME = "D2MidwayFloatingDpsHud"
+
+    def __init__(self) -> None:
+        self._cmd_q: queue.Queue = queue.Queue()
+        self._stop_evt = threading.Event()
+        self._ready_evt = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._hwnd: int = 0
+        self._enabled: bool = False
+        self._visible: bool = False
+        self._yielded: bool = False
+        self._wndproc_ref = None
+        self._last_snapshot: Optional[Dict[str, Any]] = None
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    @property
+    def visible(self) -> bool:
+        return self._visible
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._run_loop, daemon=True)
+        self._thread.start()
+        self._ready_evt.wait(timeout=3.0)
+
+    def stop(self) -> None:
+        self._stop_evt.set()
+        self._cmd_q.put(("quit", None))
+
+    def set_enabled(self, flag: bool, snapshot: Optional[Dict[str, Any]] = None) -> bool:
+        self._enabled = bool(flag)
+        if snapshot is not None:
+            self._last_snapshot = snapshot
+        if self._enabled:
+            self.start()
+            if self._last_snapshot is not None and not self._yielded:
+                self.refresh(self._last_snapshot)
+        else:
+            self.hide()
+        return self._enabled
+
+    def set_yielded(self, flag: bool) -> None:
+        """商店星标/右侧合成树显示时临时避让隐藏，关商店后自动恢复。"""
+        self._yielded = bool(flag)
+        if self._yielded:
+            self.hide()
+        elif self._enabled and self._last_snapshot is not None:
+            self.refresh(self._last_snapshot)
+
+    def refresh(self, snapshot: Dict[str, Any]) -> None:
+        self._last_snapshot = snapshot
+        if not self._enabled or self._yielded:
+            return
+        self.start()
+        sw = int(user32.GetSystemMetrics(0) or 1920)
+        sh = int(user32.GetSystemMetrics(1) or 1080)
+        img = render_dps_hud_canvas(snapshot, screen_h=sh)
+        ox = max(8, sw - img.width - max(10, int(round(sw * 0.008))))
+        oy = max(14, int(round(sh * 0.092)))
+        self._cmd_q.put(("show", (ox, oy, img)))
+
+    def hide(self) -> None:
+        if not self._hwnd:
+            return
+        self._visible = False
+        self._cmd_q.put(("hide", None))
+
+    def _run_loop(self) -> None:
+        hinst = kernel32.GetModuleHandleW(None)
+
+        def _wnd_proc(hwnd, msg, wparam, lparam):
+            if msg == WM_DESTROY:
+                return 0
+            return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+        self._wndproc_ref = WNDPROC(_wnd_proc)
+        wc = _WNDCLASSEXW()
+        wc.cbSize = ctypes.sizeof(_WNDCLASSEXW)
+        wc.lpfnWndProc = self._wndproc_ref
+        wc.hInstance = hinst
+        wc.lpszClassName = self.CLASS_NAME
+        user32.RegisterClassExW(ctypes.byref(wc))
+
+        ex_style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+        hwnd = user32.CreateWindowExW(
+            ex_style, self.CLASS_NAME, "D2MidwayFloatingDpsHud",
+            WS_POPUP, 0, 0, 100, 100, None, None, hinst, None,
+        )
+        self._hwnd = int(hwnd or 0)
+        self._ready_evt.set()
+        if not self._hwnd:
+            return
+
+        msg = wt.MSG()
+        while not self._stop_evt.is_set():
+            while user32.PeekMessageW(ctypes.byref(msg), self._hwnd, 0, 0, PM_REMOVE):
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+
+            latest_show = None
+            hide_req = False
+            try:
+                while True:
+                    cmd, payload = self._cmd_q.get_nowait()
+                    if cmd == "quit":
+                        self._stop_evt.set()
+                        break
+                    elif cmd == "hide":
+                        hide_req = True
+                        latest_show = None
+                    elif cmd == "show":
+                        latest_show = payload
+                        hide_req = False
+            except queue.Empty:
+                pass
+
+            if hide_req:
+                user32.ShowWindow(self._hwnd, SW_HIDE)
+                self._visible = False
+            elif latest_show is not None:
+                ox, oy, pil_rgba = latest_show
+                self._apply_rgba_surface(ox, oy, pil_rgba)
+                user32.ShowWindow(self._hwnd, SW_SHOWNOACTIVATE)
+                user32.SetWindowPos(
+                    self._hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+                self._visible = True
+
+            time.sleep(0.04)
+
+        if self._hwnd:
+            user32.DestroyWindow(self._hwnd)
+            self._hwnd = 0
+
+    def _apply_rgba_surface(self, ox: int, oy: int, pil_rgba: Image.Image) -> None:
+        rgba = np.array(pil_rgba.convert("RGBA"), dtype=np.uint8)
+        h, w = rgba.shape[:2]
+        alpha = rgba[:, :, 3].astype(np.uint16)
+        bgra = np.empty((h, w, 4), dtype=np.uint8)
+        bgra[:, :, 0] = ((rgba[:, :, 2].astype(np.uint16) * alpha) // 255).astype(np.uint8)
+        bgra[:, :, 1] = ((rgba[:, :, 1].astype(np.uint16) * alpha) // 255).astype(np.uint8)
+        bgra[:, :, 2] = ((rgba[:, :, 0].astype(np.uint16) * alpha) // 255).astype(np.uint8)
+        bgra[:, :, 3] = rgba[:, :, 3]
+
+        bmi = _BITMAPINFO()
+        bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+        bmi.bmiHeader.biWidth = w
+        bmi.bmiHeader.biHeight = -h
+        bmi.bmiHeader.biPlanes = 1
+        bmi.bmiHeader.biBitCount = 32
+        bmi.bmiHeader.biCompression = BI_RGB
+
+        screen_dc = user32.GetDC(None)
+        mem_dc = gdi32.CreateCompatibleDC(screen_dc)
+        bits_ptr = ctypes.c_void_p()
+        hbmp = gdi32.CreateDIBSection(screen_dc, ctypes.byref(bmi), DIB_RGB_COLORS, ctypes.byref(bits_ptr), None, 0)
+        if not hbmp or not bits_ptr.value:
+            gdi32.DeleteDC(mem_dc)
+            user32.ReleaseDC(None, screen_dc)
+            return
+        old_obj = gdi32.SelectObject(mem_dc, hbmp)
+        try:
+            raw_bytes = bgra.tobytes()
+            ctypes.memmove(bits_ptr.value, raw_bytes, len(raw_bytes))
+            pt_dst = _POINT(ox, oy)
+            pt_src = _POINT(0, 0)
+            sz = _SIZE(w, h)
+            blend = _BLENDFUNCTION(AC_SRC_OVER, 0, 255, AC_SRC_ALPHA)
+            user32.UpdateLayeredWindow(
+                self._hwnd, screen_dc, ctypes.byref(pt_dst), ctypes.byref(sz),
+                mem_dc, ctypes.byref(pt_src), 0, ctypes.byref(blend), ULW_ALPHA,
+            )
+        finally:
+            gdi32.SelectObject(mem_dc, old_obj)
+            gdi32.DeleteObject(hbmp)
+            gdi32.DeleteDC(mem_dc)
+            user32.ReleaseDC(None, screen_dc)

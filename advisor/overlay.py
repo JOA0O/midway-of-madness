@@ -46,6 +46,8 @@ VK_C = 0x43
 VK_O = 0x4F
 VK_X = 0x58
 VK_H = 0x48
+VK_M = 0x4D
+VK_OEM_1 = 0xBA      # ;
 VK_OEM_4 = 0xDB      # [
 VK_OEM_5 = 0xDC      # \
 VK_OEM_6 = 0xDD      # ]
@@ -108,6 +110,7 @@ class GlobalHotkeyListener(threading.Thread):
         on_opacity: Callable[[], None],
         on_clear_hud: Optional[Callable[[], None]] = None,
         on_hover_scan: Optional[Callable[[], None]] = None,
+        on_toggle_dps: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(daemon=True)
         self.on_scan = on_scan
@@ -116,10 +119,12 @@ class GlobalHotkeyListener(threading.Thread):
         self.on_opacity = on_opacity
         self.on_clear_hud = on_clear_hud
         self.on_hover_scan = on_hover_scan
+        self.on_toggle_dps = on_toggle_dps
         self._stop_evt = threading.Event()
         self.registered = {
             "] / Alt+S": True,
             "' / Alt+H": True,
+            "; / Alt+M": True,
             "[ / Alt+D": True,
             "\\ / Alt+C": True,
             "= / Alt+O": True,
@@ -127,15 +132,16 @@ class GlobalHotkeyListener(threading.Thread):
         }
 
     def run(self) -> None:
-        prev = {"scan": False, "hover": False, "toggle": False, "copy": False, "opacity": False, "clear_hud": False}
-        last_fire = {"scan": 0.0, "hover": 0.0, "toggle": 0.0, "copy": 0.0, "opacity": 0.0, "clear_hud": 0.0}
-        cooldown = {"scan": 0.8, "hover": 0.45, "toggle": 0.25, "copy": 0.4, "opacity": 0.25, "clear_hud": 0.25}
+        prev = {"scan": False, "hover": False, "toggle_dps": False, "toggle": False, "copy": False, "opacity": False, "clear_hud": False}
+        last_fire = {"scan": 0.0, "hover": 0.0, "toggle_dps": 0.0, "toggle": 0.0, "copy": 0.0, "opacity": 0.0, "clear_hud": 0.0}
+        cooldown = {"scan": 0.8, "hover": 0.45, "toggle_dps": 0.3, "toggle": 0.25, "copy": 0.4, "opacity": 0.25, "clear_hud": 0.25}
 
         while not self._stop_evt.is_set():
             alt = _is_down(VK_MENU)
             now_state = {
                 "scan": _is_down(VK_OEM_6) or (alt and _is_down(VK_S)),
                 "hover": _is_down(VK_OEM_7) or (alt and _is_down(VK_H)),
+                "toggle_dps": _is_down(VK_OEM_1) or (alt and _is_down(VK_M)),
                 "toggle": _is_down(VK_OEM_4) or (alt and _is_down(VK_D)),
                 "copy": _is_down(VK_OEM_5) or (alt and _is_down(VK_C)),
                 "opacity": _is_down(VK_OEM_PLUS) or (alt and _is_down(VK_O)),
@@ -146,6 +152,7 @@ class GlobalHotkeyListener(threading.Thread):
             for name, cb in (
                 ("scan", self.on_scan),
                 ("hover", self.on_hover_scan),
+                ("toggle_dps", self.on_toggle_dps),
                 ("toggle", self.on_toggle),
                 ("copy", self.on_copy),
                 ("opacity", self.on_opacity),
