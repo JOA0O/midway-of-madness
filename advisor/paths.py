@@ -1,0 +1,51 @@
+"""统一路径解析模块：同时兼容源码运行与 PyInstaller 打包单文件 EXE 运行。
+
+规则：
+- 只读打包资产（`web/`、`advisor/ocr_boxes.ps1`、`seed_data/`）统一从 `BUNDLE_DIR`（`sys._MEIPASS`）读取。
+- 可写运行数据（`app.log`、`app.pid`、`cache/`、`portraits/`）：
+  - 源码模式：固定为项目根目录 `data/`；
+  - EXE 打包模式：若 EXE 同级目录已存在 `data/` 则走绿色便携模式，否则自动落到 `%LOCALAPPDATA%\\MidwayAdvisor\\data`（直接放桌面双击也不会在桌面建杂乱文件夹），并自动从内置 `seed_data/` 秒级初始化离线图鉴与图标。
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+from pathlib import Path
+
+IS_FROZEN: bool = bool(getattr(sys, "frozen", False))
+BUNDLE_DIR: Path = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+APP_DIR: Path = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parent.parent
+WEB_DIR: Path = BUNDLE_DIR / "web"
+OCR_SCRIPT_PATH: Path = BUNDLE_DIR / "advisor" / "ocr_boxes.ps1"
+SEED_DATA_DIR: Path = BUNDLE_DIR / "seed_data"
+
+
+def get_data_dir() -> Path:
+    if not IS_FROZEN:
+        return APP_DIR / "data"
+    portable = APP_DIR / "data"
+    if portable.is_dir():
+        return portable
+    local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(local_app) / "MidwayAdvisor" / "data"
+
+
+def seed_bundled_data(target_data_dir: Path | None = None) -> None:
+    """首次运行 EXE 时，将内置的离线图鉴缓存与官方装备/英雄图标增量释放到可写数据目录。"""
+    if not IS_FROZEN or not SEED_DATA_DIR.is_dir():
+        return
+    dst_root = target_data_dir or get_data_dir()
+    dst_root.mkdir(parents=True, exist_ok=True)
+    for src in SEED_DATA_DIR.rglob("*"):
+        if not src.is_file():
+            continue
+        rel = src.relative_to(SEED_DATA_DIR)
+        dst = dst_root / rel
+        if not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                shutil.copy2(src, dst)
+            except Exception:
+                pass

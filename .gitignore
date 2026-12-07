@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Runtime logs, PID, debug screenshots & auto-downloaded Valve PNGs
+data/app.log
+data/app.pid
+data/last_debug_scan.jpg
+data/portraits/
+
+# PyInstaller build outputs (upload EXE to GitHub Releases instead)
+build/
+dist/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
