@@ -41,10 +41,9 @@ if sys.stdout is None or sys.stderr is None:
 from flask import Flask, Response, jsonify, request, send_from_directory
 
 from advisor.api_client import MidwayDataClient
-from advisor.damage_meter import DamageMeterTracker
 from advisor.engine import MidwayAdvisorEngine
 from advisor.gsi import get_gsi_install_status, install_gsi_config, parse_gsi_payload
-from advisor.hud_overlay import FloatingDpsHud, TransparentHudOverlay, build_hud_payload_from_scan
+from advisor.hud_overlay import TransparentHudOverlay, build_hud_payload_from_scan
 from advisor.knowledge import DIFFICULTIES, EXTRA_BASE_MATERIALS, EXTRA_SHOP_ITEMS, ROLE_META, ROUTES
 from advisor.overlay import (
     GlobalHotkeyListener,
@@ -97,13 +96,8 @@ def create_app(
     overlay_mode: bool,
     state: Dict[str, Any],
     hud: Optional[TransparentHudOverlay] = None,
-    damage_meter: Optional[DamageMeterTracker] = None,
-    dps_hud: Optional[FloatingDpsHud] = None,
 ) -> Flask:
     app = Flask(__name__, static_folder=str(WEB_DIR), static_url_path="")
-    if damage_meter is None:
-        hero_nm = {hid: h["name_zh"] for hid, h in (client.get_data().get("heroes") or {}).items()}
-        damage_meter = DamageMeterTracker(hero_name_map=hero_nm)
 
     @app.get("/")
     def index():
@@ -149,15 +143,12 @@ def create_app(
             "preset_squads": data.get("squads") or [],
             "overlay_mode": overlay_mode,
             "hud_enabled": bool(hud.enabled) if hud else False,
-            "dps_hud_enabled": bool(dps_hud.enabled) if dps_hud else False,
-            "damage_snapshot": damage_meter.get_snapshot(),
             "hud_duration": int(state.get("hud_duration", 18)),
             "gsi_status": get_gsi_install_status(int(state.get("port", 17421))),
             "gsi_live": state.get("gsi_live"),
             "hotkeys": {
                 "scan": "] / Alt+S",
                 "hover": "' / Alt+H",
-                "dps_hud": "; / Alt+M",
                 "toggle": "[ / Alt+D",
                 "copy": "\\ / Alt+C",
                 "opacity": "= / Alt+O",
@@ -195,85 +186,12 @@ def create_app(
         cur_ctx["hp_pct"] = parsed.get("hp_pct", 100)
         state["current_context"] = cur_ctx
 
-        # 实时喂给伤害统计插件（自动计算总伤/实时DPS/承伤/回血/小队排行）
-        damage_meter.ingest_gsi(parsed)
-        now_t = time.monotonic()
-        if (now_t - float(state.get("_last_dmg_push", 0.0))) >= 0.7:
-            state["_last_dmg_push"] = now_t
-            snap = damage_meter.get_snapshot()
-            hub.publish("damage_update", snap)
-            if dps_hud and dps_hud.enabled and not (hud and hud.visible):
-                dps_hud.refresh(snap)
-
         # 仅在核心状态变化时通过 SSE 推送给前端，避免高频重绘
         sig_keys = ("hero_id", "hero_level", "gold", "owned_materials", "inferred_stage", "ability_points")
         if any(parsed.get(k) != prev.get(k) for k in sig_keys):
             hub.publish("gsi_update", parsed)
 
         return jsonify({"ok": True})
-
-    # ------------------------------------------------------------------
-    # 伤害统计插件 API（实时快照 / 悬浮条开关 / 新回合 / 重置 / CombatLog / 演示 / 战报复制）
-    # ------------------------------------------------------------------
-    @app.get("/api/damage")
-    def api_damage_get():
-        return jsonify({
-            "ok": True,
-            "dps_hud_enabled": bool(dps_hud.enabled) if dps_hud else False,
-            "damage": damage_meter.get_snapshot(),
-        })
-
-    @app.post("/api/damage/toggle-hud")
-    def api_damage_toggle_hud():
-        body = request.get_json(silent=True) or {}
-        if dps_hud is None:
-            return jsonify({"ok": True, "dps_hud_enabled": False})
-        snap = damage_meter.get_snapshot()
-        target = bool(body["enabled"]) if "enabled" in body else (not dps_hud.enabled)
-        enabled = dps_hud.set_enabled(target, snapshot=snap)
-        hub.publish("dps_hud_state", {"enabled": enabled})
-        return jsonify({"ok": True, "dps_hud_enabled": enabled, "damage": snap})
-
-    @app.post("/api/damage/reset")
-    def api_damage_reset():
-        snap = damage_meter.reset()
-        hub.publish("damage_update", snap)
-        if dps_hud and dps_hud.enabled:
-            dps_hud.refresh(snap)
-        return jsonify({"ok": True, "damage": snap})
-
-    @app.post("/api/damage/new-round")
-    def api_damage_new_round():
-        body = request.get_json(silent=True) or {}
-        snap = damage_meter.start_new_round(label=body.get("label"))
-        hub.publish("damage_update", snap)
-        if dps_hud and dps_hud.enabled:
-            dps_hud.refresh(snap)
-        return jsonify({"ok": True, "damage": snap})
-
-    @app.post("/api/damage/demo")
-    def api_damage_demo():
-        snap = damage_meter.load_demo_session()
-        hub.publish("damage_update", snap)
-        if dps_hud:
-            dps_hud.set_enabled(True, snapshot=snap)
-            hub.publish("dps_hud_state", {"enabled": True})
-        return jsonify({"ok": True, "dps_hud_enabled": bool(dps_hud.enabled) if dps_hud else False, "damage": snap})
-
-    @app.post("/api/damage/combatlog")
-    def api_damage_combatlog():
-        body = request.get_json(silent=True) or {}
-        st = damage_meter.configure_combatlog(
-            enabled=bool(body.get("enabled", True)),
-            file_path=body.get("path"),
-        )
-        return jsonify({"ok": True, "combatlog": st})
-
-    @app.post("/api/damage/copy-report")
-    def api_damage_copy_report():
-        report = damage_meter.build_chat_report()
-        ok = copy_to_clipboard(report)
-        return jsonify({"ok": ok, "report": report})
 
     @app.get("/api/gsi/status")
     def api_gsi_status():
@@ -823,9 +741,6 @@ def main() -> None:
     hub = EventHub()
     hud = TransparentHudOverlay()
     hud.start()
-    hero_name_map = {hid: h["name_zh"] for hid, h in (data.get("heroes") or {}).items()}
-    damage_meter = DamageMeterTracker(hero_name_map=hero_name_map)
-    dps_hud = FloatingDpsHud()
     state: Dict[str, Any] = {
         "port": port,
         "last_share_summary": "",
@@ -844,28 +759,9 @@ def main() -> None:
 
     threading.Thread(target=_warmup, daemon=True).start()
 
-    # 轻量级悬浮 DPS 伤害条同步线程：商店星标/合成树出现时自动避让隐藏，关商店后立刻恢复，并保持 5s DPS 曲线平滑刷新
-    dps_sync_stop = threading.Event()
-
-    def _dps_sync_loop() -> None:
-        was_yielding = False
-        while not dps_sync_stop.is_set():
-            try:
-                should_yield = bool(hud.visible)
-                if should_yield != was_yielding:
-                    dps_hud.set_yielded(should_yield)
-                    was_yielding = should_yield
-                if dps_hud.enabled and not should_yield:
-                    dps_hud.refresh(damage_meter.get_snapshot())
-            except Exception:
-                pass
-            time.sleep(0.55)
-
-    threading.Thread(target=_dps_sync_loop, daemon=True).start()
-
     flask_app = create_app(
         client, engine, recognizer, hub, overlay_mode, state,
-        hud=hud, damage_meter=damage_meter, dps_hud=dps_hud,
+        hud=hud,
     )
     ctrl = OverlayWindowController(url)
 
@@ -1064,13 +960,6 @@ def main() -> None:
         finally:
             scan_lock.release()
 
-    def _on_hotkey_toggle_dps() -> None:
-        snap = damage_meter.get_snapshot()
-        enabled = dps_hud.set_enabled(not dps_hud.enabled, snapshot=snap)
-        play_cue("pick" if enabled else "trigger")
-        hub.publish("dps_hud_state", {"enabled": enabled})
-        hub.publish("toast", {"type": "info", "text": "已开启游戏内悬浮伤害条（按 ; 随时显隐）" if enabled else "已关闭游戏内悬浮伤害条"})
-
     hotkeys = GlobalHotkeyListener(
         on_scan=_on_hotkey_scan,
         on_toggle=_on_hotkey_toggle,
@@ -1078,7 +967,6 @@ def main() -> None:
         on_opacity=_on_hotkey_opacity,
         on_clear_hud=_on_hotkey_clear_hud,
         on_hover_scan=_on_hotkey_hover,
-        on_toggle_dps=_on_hotkey_toggle_dps,
     )
     hotkeys.start()
 
@@ -1089,7 +977,7 @@ def main() -> None:
     server_thread.start()
     print(f"[迷乱奇境助手] 本地服务已启动：{url}（官方 GSI 接收地址：{url}api/gsi）", flush=True)
     print(
-        "[迷乱奇境助手] 游戏内热键：] 全屏原位标星 | ' 鼠标悬停微扫 | ; 悬浮伤害条 | - 清除星标 | [ 显隐主面板 | \\ 复制摘要 | = 切透明度",
+        "[迷乱奇境助手] 游戏内热键：] 全屏原位标星 | ' 鼠标悬停微扫 | - 清除星标 | [ 显隐主面板 | \\ 复制摘要 | = 切透明度",
         flush=True,
     )
 
@@ -1106,10 +994,7 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        dps_sync_stop.set()
         hotkeys.stop()
-        dps_hud.stop()
-        damage_meter.stop()
         hud.stop()
 
 
