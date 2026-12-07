@@ -1,6 +1,6 @@
-# Dota 2 迷乱奇境（Midway of Madness）PvE 构筑、原位星标与合成树助手
+# Midway of Madness — Dota 2 迷乱奇境 PvE 构筑、原位星标、合成树与伤害统计助手
 
-专为 Valve《Dota 2》「**暗黑狂欢 · 第 2 幕 · 迷乱奇境**」（Patch 7.42a）四人合作肉鸽 PvE 模式打造的本地置顶透明星标 HUD 与分阶段实时决策工具。
+专为 Valve《Dota 2》「**暗黑狂欢 · 第 2 幕：宇宙混沌 · 迷乱奇境**」（Dark Carnival · Act II: Cosmic Chaos · **The Midway of Madness**，Patch 7.42a）四人合作肉鸽 PvE 模式打造的本地置顶透明星标 HUD、合成树与实时伤害统计工具。
 
 > **100% VAC 安全**：零游戏文件修改、零内存读取、零 DLL 注入、无需 Overwolf。仅通过 Valve 官方 **Game State Integration (GSI)** 协议、系统截屏、Windows 原生 OCR、OpenCV 图标匹配与 Win32 32-bit 透明鼠标穿透窗口工作。
 
@@ -51,16 +51,16 @@
 
 ### 安装依赖
 ```bash
-git clone https://github.com/abcdexyz64/dota2-midway-advisor.git
-cd dota2-midway-advisor
+git clone https://github.com/abcdexyz64/midway-of-madness.git
+cd midway-of-madness
 pip install -r requirements.txt
 ```
 
 ### 启动方式
-1. **单文件免安装 EXE（最推荐，免装 Python）**：直接双击 `dist\MidwayAdvisor.exe`（内置离线 7.42a 图鉴、250+ 官方英雄/装备图标与 WebView2 运行库；可发给任意 Windows 10/11 好友直接运行）。
-   - 如需自行重新打包 EXE：安装 `pyinstaller` 后双击 `build_exe.bat` 即可生成 `dist\MidwayAdvisor.exe`。
+1. **单文件免安装 EXE（最推荐，免装 Python）**：直接双击 `dist\MidwayOfMadness.exe`（内置离线 7.42a 图鉴、250+ 官方英雄/装备图标与 WebView2 运行库；可发给任意 Windows 10/11 好友直接运行）。
+   - 如需自行重新打包 EXE：安装 `pyinstaller` 后双击 `build_exe.bat` 即可生成 `dist\MidwayOfMadness.exe`。
 2. **源码直接运行**：双击 `start.bat` 或运行 `python app.py`
-3. **仅副屏网页模式**：双击 `start_web.bat` 或运行 `python app.py --web-only`（或 `MidwayAdvisor.exe --web-only`），访问 `http://127.0.0.1:17421`
+3. **仅副屏网页模式**：双击 `start_web.bat` 或运行 `python app.py --web-only`（或 `MidwayOfMadness.exe --web-only`），访问 `http://127.0.0.1:17421`
 
 > 首次运行源码版会自动从 Valve CDN 缓存英雄头像与装备图标到本地 `data/portraits/`（约 5–10 秒）；单文件 EXE 已内置离线图鉴与图标，双击秒开，运行缓存自动保存在 `%LOCALAPPDATA%\MidwayAdvisor\data`（不会在桌面生成杂乱文件夹）。
 

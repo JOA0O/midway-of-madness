@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller 打包配置：生成单文件免安装 Windows 可执行程序 `dist/MidwayAdvisor.exe`。"""
+"""PyInstaller 打包配置：生成单文件免安装 Windows 可执行程序 `dist/MidwayOfMadness.exe`。"""
 
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_all
@@ -94,7 +94,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="MidwayAdvisor",
+    name="MidwayOfMadness",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
