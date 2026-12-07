@@ -152,9 +152,12 @@ kernel32.GetModuleHandleW.restype = wt.HMODULE
 # ------------------------------------------------------------------
 # 极简发光星标 & 灵动岛胶囊绘制
 # ------------------------------------------------------------------
+from .paths import SEED_DATA_DIR, get_data_dir
+
 _FONT_CACHE: Dict[Tuple[int, bool], ImageFont.FreeTypeFont] = {}
 _TREE_ICON_CACHE: Dict[Tuple[str, int, int], Optional[Image.Image]] = {}
-_ITEM_ICON_DIR = Path(__file__).resolve().parent.parent / "data" / "portraits" / "items"
+_ITEM_ICON_DIR = get_data_dir() / "portraits" / "items"
+_SEED_ITEM_ICON_DIR = SEED_DATA_DIR / "portraits" / "items"
 
 
 def _get_tree_icon(kind: str, item_id: str, w: int, h: int) -> Optional[Image.Image]:
@@ -162,11 +165,15 @@ def _get_tree_icon(kind: str, item_id: str, w: int, h: int) -> Optional[Image.Im
     ck = (f"{kind}__{item_id}", w, h)
     if ck in _TREE_ICON_CACHE:
         return _TREE_ICON_CACHE[ck]
+    names = (
+        f"{kind}__{item_id}.png",
+        f"antique__{item_id}.png",
+        f"material__{item_id}.png",
+        f"extra_item__{item_id}.png",
+    )
     candidates = [
-        _ITEM_ICON_DIR / f"{kind}__{item_id}.png",
-        _ITEM_ICON_DIR / f"antique__{item_id}.png",
-        _ITEM_ICON_DIR / f"material__{item_id}.png",
-        _ITEM_ICON_DIR / f"extra_item__{item_id}.png",
+        *(_ITEM_ICON_DIR / n for n in names),
+        *(_SEED_ITEM_ICON_DIR / n for n in names),
     ]
     img_out: Optional[Image.Image] = None
     for p in candidates:

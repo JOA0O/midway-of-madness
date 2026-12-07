@@ -12,6 +12,10 @@ data/app.pid
 data/last_debug_scan.jpg
 data/portraits/
 
+# PyInstaller build outputs (upload EXE to GitHub Releases instead)
+build/
+dist/
+
 # Editor / OS
 .vscode/
 .idea/

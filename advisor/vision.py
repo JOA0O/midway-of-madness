@@ -42,7 +42,7 @@ except Exception:
     except Exception:
         pass
 
-OCR_SCRIPT = Path(__file__).resolve().parent / "ocr_boxes.ps1"
+from .paths import OCR_SCRIPT_PATH as OCR_SCRIPT
 
 
 class _RECT(ctypes.Structure):

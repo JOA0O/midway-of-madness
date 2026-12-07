@@ -22,13 +22,15 @@ import webbrowser
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-ROOT_DIR = Path(__file__).resolve().parent
-WEB_DIR = ROOT_DIR / "web"
+from advisor.paths import APP_DIR as ROOT_DIR, WEB_DIR, get_data_dir, seed_bundled_data
 
-# 当通过桌面快捷方式使用 pythonw.exe 无黑框启动时，sys.stdout / sys.stderr 为 None，
+DATA_DIR = get_data_dir()
+seed_bundled_data(DATA_DIR)
+
+# 当通过桌面快捷方式使用 pythonw.exe 或无控制台 EXE 启动时，sys.stdout / sys.stderr 为 None，
 # 重定向至本地日志文件避免 Flask/Werkzeug 日志写入报错。
 if sys.stdout is None or sys.stderr is None:
-    _log_dir = ROOT_DIR / "data"
+    _log_dir = DATA_DIR
     _log_dir.mkdir(parents=True, exist_ok=True)
     _log_fp = open(_log_dir / "app.log", "a", encoding="utf-8", buffering=1)
     if sys.stdout is None:
@@ -772,7 +774,7 @@ def _pick_free_port(preferred: int) -> int:
 
 def _takeover_previous_instance() -> None:
     """单实例自动接管：启动前若检测到旧版迷乱奇境助手仍在运行，先干净结束旧进程，避免双进程同时监听热键/覆盖 HUD 及占用 GSI 17421 端口。"""
-    pid_file = ROOT_DIR / "data" / "app.pid"
+    pid_file = DATA_DIR / "app.pid"
     my_pid = os.getpid()
     if pid_file.exists():
         try:
@@ -957,7 +959,8 @@ def main() -> None:
             try:
                 pv = res.get("preview_base64") or ""
                 if "," in pv:
-                    (ROOT_DIR / "data" / "last_debug_scan.jpg").write_bytes(base64.b64decode(pv.split(",", 1)[1]))
+                    DATA_DIR.mkdir(parents=True, exist_ok=True)
+                    (DATA_DIR / "last_debug_scan.jpg").write_bytes(base64.b64decode(pv.split(",", 1)[1]))
             except Exception:
                 pass
 

@@ -19,8 +19,9 @@ from typing import Any, Dict, List, Optional
 
 import requests
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT_DIR / "data"
+from .paths import APP_DIR as ROOT_DIR, get_data_dir
+
+DATA_DIR = get_data_dir()
 CACHE_DIR = DATA_DIR / "cache"
 PORTRAITS_DIR = DATA_DIR / "portraits"
 

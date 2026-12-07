@@ -57,10 +57,12 @@ pip install -r requirements.txt
 ```
 
 ### 启动方式
-1. **置顶悬浮窗 + 原位星标 HUD（推荐）**：双击 `start.bat` 或运行 `python app.py`
-2. **仅副屏网页模式**：双击 `start_web.bat` 或运行 `python app.py --web-only`，访问 `http://127.0.0.1:17421`
+1. **单文件免安装 EXE（最推荐，免装 Python）**：直接双击 `dist\MidwayAdvisor.exe`（内置离线 7.42a 图鉴、250+ 官方英雄/装备图标与 WebView2 运行库；可发给任意 Windows 10/11 好友直接运行）。
+   - 如需自行重新打包 EXE：安装 `pyinstaller` 后双击 `build_exe.bat` 即可生成 `dist\MidwayAdvisor.exe`。
+2. **源码直接运行**：双击 `start.bat` 或运行 `python app.py`
+3. **仅副屏网页模式**：双击 `start_web.bat` 或运行 `python app.py --web-only`（或 `MidwayAdvisor.exe --web-only`），访问 `http://127.0.0.1:17421`
 
-> 首次启动会自动从 Valve CDN 缓存英雄头像与装备图标到本地 `data/portraits/`（约 5–10 秒），之后秒开。
+> 首次运行源码版会自动从 Valve CDN 缓存英雄头像与装备图标到本地 `data/portraits/`（约 5–10 秒）；单文件 EXE 已内置离线图鉴与图标，双击秒开，运行缓存自动保存在 `%LOCALAPPDATA%\MidwayAdvisor\data`（不会在桌面生成杂乱文件夹）。
 
 ---
 
