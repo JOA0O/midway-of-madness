@@ -51,7 +51,7 @@
 
 ### 安装依赖
 ```bash
-git clone https://github.com/abcdexyz64/midway-of-madness.git
+git clone https://github.com/JOA0O/midway-of-madness.git
 cd midway-of-madness
 pip install -r requirements.txt
 ```
