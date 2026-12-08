@@ -205,6 +205,15 @@ def create_app(
         prev = state.get("gsi_live") or {}
         state["gsi_live"] = parsed
 
+        # 回到 Dota 2 主菜单（无对局状态且无英雄）时自动收起游戏内悬浮层，清空上一局视觉缓存
+        if not parsed.get("game_state") and not parsed.get("hero_id"):
+            state["visual_owned_materials"] = []
+            if hud is not None and hud.visible:
+                hud.hide()
+            if left_hud is not None and left_hud.visible:
+                left_hud.hide()
+            return jsonify({"ok": True})
+
         # 实时同步当前英雄、精确金币、背包散件/成品古董/常规核心装、剩余复活次数与关卡阶段到上下文
         cur_ctx = dict(state.get("current_context") or {})
         prev_hero = cur_ctx.get("my_hero_id")
@@ -815,11 +824,110 @@ def _takeover_previous_instance() -> None:
         pass
 
 
+def is_dota2_running() -> bool:
+    """使用 Win32 TH32CS_SNAPPROCESS 枚举进程名检测 dota2.exe 是否在运行（不打开游戏进程句柄，100% VAC 安全，耗时 <0.5ms）。"""
+    import ctypes
+    import ctypes.wintypes as wt
+
+    TH32CS_SNAPPROCESS = 0x00000002
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+    class _PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wt.DWORD),
+            ("cntUsage", wt.DWORD),
+            ("th32ProcessID", wt.DWORD),
+            ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+            ("th32ModuleID", wt.DWORD),
+            ("cntThreads", wt.DWORD),
+            ("th32ParentProcessID", wt.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wt.DWORD),
+            ("szExeFile", wt.WCHAR * 260),
+        ]
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wt.DWORD, wt.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wt.HANDLE
+    kernel32.Process32FirstW.argtypes = [wt.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    kernel32.Process32FirstW.restype = wt.BOOL
+    kernel32.Process32NextW.argtypes = [wt.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    kernel32.Process32NextW.restype = wt.BOOL
+    kernel32.CloseHandle.argtypes = [wt.HANDLE]
+    kernel32.CloseHandle.restype = wt.BOOL
+
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == INVALID_HANDLE_VALUE:
+        return False
+    try:
+        pe = _PROCESSENTRY32W()
+        pe.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+        ok = kernel32.Process32FirstW(snap, ctypes.byref(pe))
+        while ok:
+            if str(pe.szExeFile).lower() == "dota2.exe":
+                return True
+            ok = kernel32.Process32NextW(snap, ctypes.byref(pe))
+        return False
+    finally:
+        kernel32.CloseHandle(snap)
+
+
+class Dota2AutoExitWatcher(threading.Thread):
+    """监测 Dota 2 生命周期：仅在检测到游戏运行过之后，若 dota2.exe 连续退出则自动安全关闭本助手。"""
+
+    def __init__(
+        self,
+        on_exit: Any,
+        check_fn: Any = None,
+        poll_interval: float = 2.0,
+        miss_threshold: int = 2,
+    ) -> None:
+        super().__init__(daemon=True)
+        self._on_exit = on_exit
+        self._check_fn = check_fn or is_dota2_running
+        self._poll_interval = float(poll_interval)
+        self._miss_threshold = max(1, int(miss_threshold))
+        self._stop_evt = threading.Event()
+        self.seen_dota: bool = False
+        self._miss_streak: int = 0
+
+    def mark_seen(self) -> None:
+        self.seen_dota = True
+        self._miss_streak = 0
+
+    def stop(self) -> None:
+        self._stop_evt.set()
+
+    def run(self) -> None:
+        while not self._stop_evt.is_set():
+            try:
+                running = bool(self._check_fn())
+                if running:
+                    if not self.seen_dota:
+                        print("[迷乱奇境助手] 已关联运行中的 Dota 2（退出游戏后将自动关闭助手）", flush=True)
+                    self.seen_dota = True
+                    self._miss_streak = 0
+                elif self.seen_dota:
+                    self._miss_streak += 1
+                    if self._miss_streak >= self._miss_threshold:
+                        print("[迷乱奇境助手] 检测到 Dota 2 已退出，正在自动关闭助手...", flush=True)
+                        self._stop_evt.set()
+                        try:
+                            self._on_exit()
+                        except Exception:
+                            pass
+                        return
+            except Exception:
+                pass
+            self._stop_evt.wait(self._poll_interval)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Dota 2 迷乱奇境 PvE 构筑与三选一实时决策助手")
     parser.add_argument("--port", type=int, default=17421, help="本地服务端口（默认 17421）")
     parser.add_argument("--web-only", action="store_true", help="仅以浏览器副屏网页模式运行（不启悬浮窗）")
     parser.add_argument("--no-browser", action="store_true", help="web-only 模式下不自动打开浏览器")
+    parser.add_argument("--no-auto-exit", action="store_true", help="禁用退出 Dota 2 时自动关闭助手")
     args = parser.parse_args()
 
     _takeover_previous_instance()
@@ -1108,6 +1216,30 @@ def main() -> None:
     )
     hotkeys.start()
 
+    # 退出游戏自动关闭监听器（检测到 Dota 2 运行后，游戏退出即自动清理并退出本程序）
+    auto_exit_evt = threading.Event()
+
+    def _trigger_auto_exit() -> None:
+        auto_exit_evt.set()
+        try:
+            hotkeys.stop()
+            left_hud.stop()
+            hud.stop()
+            if overlay_mode:
+                ctrl.close()
+        except Exception:
+            pass
+        # 兜底 2.5 秒后强退，防止 WebView2 或后台线程残留
+        def _force_exit() -> None:
+            time.sleep(2.5)
+            os._exit(0)
+        threading.Thread(target=_force_exit, daemon=True).start()
+
+    dota_watcher: Optional[Dota2AutoExitWatcher] = None
+    if not args.no_auto_exit:
+        dota_watcher = Dota2AutoExitWatcher(on_exit=_trigger_auto_exit, poll_interval=2.0, miss_threshold=2)
+        dota_watcher.start()
+
     server_thread = threading.Thread(
         target=lambda: flask_app.run(host="127.0.0.1", port=port, debug=False, use_reloader=False, threaded=True),
         daemon=True,
@@ -1127,11 +1259,13 @@ def main() -> None:
                 time.sleep(0.5)
                 webbrowser.open(url)
             print("[迷乱奇境助手] 网页模式运行中（按 Ctrl+C 退出）...", flush=True)
-            while True:
-                time.sleep(1.0)
+            while not auto_exit_evt.is_set():
+                time.sleep(0.5)
     except KeyboardInterrupt:
         pass
     finally:
+        if dota_watcher is not None:
+            dota_watcher.stop()
         hotkeys.stop()
         left_hud.stop()
         hud.stop()

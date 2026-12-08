@@ -827,6 +827,42 @@ class TestMidwayAdvisor(unittest.TestCase):
         lhud.set_enabled(False)
         lhud.stop()
 
+    def test_18_auto_exit_on_dota2_close(self) -> None:
+        """验证退出 Dota 2 自动关闭机制：未启动游戏前不误退，检测到游戏运行后再退出时自动触发安全退出。"""
+        import threading
+        import time
+        from app import Dota2AutoExitWatcher, is_dota2_running
+
+        # 校验 Win32 进程快照函数无报错返回 bool
+        self.assertIsInstance(is_dota2_running(), bool)
+
+        # 模拟生命周期：未启动(False, False) -> 游戏中(True, True) -> 已退出(False, False)
+        seq = iter([False, False, True, True, False, False, False])
+        exited = threading.Event()
+        w = Dota2AutoExitWatcher(
+            on_exit=exited.set,
+            check_fn=lambda: next(seq, False),
+            poll_interval=0.03,
+            miss_threshold=2,
+        )
+        w.start()
+        self.assertTrue(exited.wait(timeout=2.0), "检测到 Dota 2 退出后应自动触发关闭回调")
+        self.assertTrue(w.seen_dota)
+        w.stop()
+
+        # 模拟从未启动过 Dota 2：绝不应误关闭
+        exited2 = threading.Event()
+        w2 = Dota2AutoExitWatcher(
+            on_exit=exited2.set,
+            check_fn=lambda: False,
+            poll_interval=0.03,
+            miss_threshold=2,
+        )
+        w2.start()
+        time.sleep(0.15)
+        self.assertFalse(exited2.is_set(), "未启动过 Dota 2 时绝不能误关闭助手")
+        w2.stop()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
