@@ -730,6 +730,103 @@ class TestMidwayAdvisor(unittest.TestCase):
         for expect_id in ("black-king-bar", "daedalus", "assault-cuirass"):
             self.assertIn(expect_id, parsed["owned_materials"])
 
+    def test_17_inventory_detection_skip_owned_and_left_antique_hud(self) -> None:
+        """验证装备栏双通道检测(GSI含_dc与魔晶 + 底部装备栏图标扫描)、已有装备不标记、以及左侧常驻最适配古董面板渲染。"""
+        from advisor.gsi import parse_gsi_payload
+        from advisor.hud_overlay import LeftAntiqueHud, render_left_antique_canvas
+        from advisor.knowledge import EXTRA_BASE_MATERIALS, EXTRA_SHOP_ITEMS
+
+        # 1) GSI 自定义 _dc 后缀 + 已吸收阿哈利姆魔晶检测 + owned_counts
+        known_m = set(self.data["materials"].keys()) | set(EXTRA_SHOP_ITEMS.keys()) | set(EXTRA_BASE_MATERIALS.keys())
+        known_aq = {a["slug"] for a in self.data["antiques"]}
+        parsed = parse_gsi_payload(
+            payload={
+                "hero": {"name": "npc_dota_hero_sniper", "level": 18, "aghanims_shard": True},
+                "items": {
+                    "slot0": {"name": "item_ballista_dc"},
+                    "slot1": {"name": "item_greater_crit"},
+                    "slot2": {"name": "item_satanic"},
+                },
+            },
+            known_hero_ids=set(self.data["heroes"].keys()),
+            known_material_ids=known_m,
+            known_antique_slugs=known_aq,
+        )
+        self.assertIn("ballista", parsed["owned_antiques"])
+        self.assertIn("daedalus", parsed["owned_materials"])
+        self.assertIn("satanic", parsed["owned_materials"])
+        self.assertIn("aghanims-shard", parsed["owned_materials"])
+        self.assertTrue(parsed["has_items_snapshot"])
+
+        # 2) 商店中刷出已拥有的装备（阿哈利姆魔晶、撒旦之邪力、弩炮、代达罗斯之殇）必须标为 already_owned 且 HUD 零标记！
+        shop_items = [
+            {"slot_label": "货位1", "kind": "extra_item", "id": "aghanims-shard", "name": "阿哈利姆魔晶", "box": [220, 260, 68, 50]},
+            {"slot_label": "货位2", "kind": "extra_item", "id": "satanic", "name": "撒旦之邪力", "box": [1730, 440, 68, 50]},
+            {"slot_label": "货位3", "kind": "antique", "id": "ballista", "name": "弩炮", "box": [860, 260, 68, 50]},
+            {"slot_label": "货位4", "kind": "material", "id": "blade-of-alacrity", "name": "欢欣之刃", "box": [1320, 390, 68, 50]},
+        ]
+        ev = self.engine.evaluate_shop(
+            shop_items=shop_items,
+            my_hero_id="sniper",
+            ally_hero_ids=["sniper", "shredder", "lina", "crystal_maiden"],
+            difficulty="buffoon",
+            current_gold=4600,
+            act=2,
+            owned_materials=["aghanims-shard", "satanic", "ballista", "daedalus"],
+        )
+        by_id = {it["id"]: it for it in ev["items"]}
+        for owned_id in ("aghanims-shard", "satanic", "ballista"):
+            self.assertTrue(by_id[owned_id]["already_owned"], f"已拥有的 {owned_id} 必须标记为 already_owned")
+            self.assertEqual(by_id[owned_id]["action_code"], "already_owned")
+        self.assertFalse(by_id["blade-of-alacrity"]["already_owned"])
+
+        pl = build_hud_payload_from_scan({"shop_items": shop_items, "shop_signals": {}, "shop_eval": ev})
+        self.assertIsNotNone(pl)
+        # 4 件商品里前 3 件已有，HUD 应只为未拥有的第 4 件画标记！
+        self.assertEqual(len(pl["markers"]), 1, f"已拥有的 3 件装备绝不能在商店 HUD 上打标: {pl['markers']}")
+        self.assertEqual(pl["markers"][0]["box"], [1320, 390, 68, 50])
+
+        # 3) 底部装备栏视觉图标检测：在 1280x720 画面底部槽位贴入真实官方图标验证自动识别
+        H, W = 720, 1280
+        syn = np.full((H, W, 3), (18, 22, 30), dtype=np.uint8)
+        items_dir = self.client.item_icon_dir
+        daed_p = items_dir / "extra_item__daedalus.png"
+        bal_p = items_dir / "antique__ballista.png"
+        if daed_p.exists() and bal_p.exists():
+            ic1 = cv2.imdecode(np.fromfile(str(daed_p), dtype=np.uint8), cv2.IMREAD_COLOR)
+            ic2 = cv2.imdecode(np.fromfile(str(bal_p), dtype=np.uint8), cv2.IMREAD_COLOR)
+            # slot[0,0] 与 slot[0,1] 精确坐标
+            x0, x1 = int(W * 0.574), int(W * 0.608)
+            y0, y1 = int(H * 0.870), int(H * 0.919)
+            syn[y0:y1, x0:x1] = cv2.resize(ic1, (x1 - x0, y1 - y0))
+            x2, x3 = int(W * 0.610), int(W * 0.644)
+            syn[y0:y1, x2:x3] = cv2.resize(ic2, (x3 - x2, y1 - y0))
+            self.recognizer._load_templates()
+            inv_hits = self.recognizer._detect_inventory_items(syn)
+            hit_ids = {h["id"] for h in inv_hits}
+            self.assertIn("daedalus", hit_ids, f"底部装备栏未检出代达罗斯之殇: {inv_hits}")
+            self.assertIn("ballista", hit_ids, f"底部装备栏未检出弩炮: {inv_hits}")
+
+        # 4) 左侧常驻「最适配古董」面板数据构建 + 离屏渲染 + Win32 窗体校验
+        pdata = self.engine.build_left_antique_panel(
+            my_hero_id="sniper",
+            ally_hero_ids=["sniper", "shredder", "lina", "crystal_maiden"],
+            difficulty="buffoon",
+            owned_materials=["ballista", "daedalus", "sange", "desolator"],
+            act=2,
+        )
+        self.assertGreaterEqual(len(pdata["antiques"]), 3)
+        self.assertEqual(pdata["owned_count"], 4)
+        self.assertTrue(any(a["slug"] == "ballista" and a["owned"] for a in pdata["antiques"]))
+        left_img = render_left_antique_canvas(pdata, screen_h=1440)
+        self.assertEqual(left_img.mode, "RGBA")
+        self.assertGreater(int((np.array(left_img)[:, :, 3] > 200).sum()), 35000)
+
+        lhud = LeftAntiqueHud()
+        lhud.set_enabled(True, panel_data=pdata)
+        lhud.set_enabled(False)
+        lhud.stop()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

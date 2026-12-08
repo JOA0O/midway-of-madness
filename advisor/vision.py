@@ -258,6 +258,7 @@ class MidwayScreenRecognizer:
         self._portrait_templates: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
         self._icon_templates: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
         self._item_templates: Dict[str, Tuple[np.ndarray, np.ndarray, str, str, str]] = {}  # key -> (bgr, mask, kind, item_id, name_zh)
+        self._inventory_templates: List[Tuple[np.ndarray, np.ndarray, str, str, str]] = []  # (bgr, gray, kind, item_id, name_zh) 全量190装备用于底部装备栏检测
         self._resized_cache: Dict[Tuple[str, int, int, str], Tuple[np.ndarray, np.ndarray]] = {}
         self._hero_lexicon: List[Tuple[str, str, bool]] = []      # (norm_alias, hero_id, is_short)
         self._choice_lexicon: List[Tuple[str, str, str, str]] = []  # (norm_alias, kind, item_id, display_name)
@@ -285,9 +286,11 @@ class MidwayScreenRecognizer:
                 if parsed_i is not None:
                     self._icon_templates[hid] = parsed_i
 
-        # 1b. 加载全部 Valve 官方装备/古董图标（88x64，用于无文字商店货架直接定位图标）
+        # 1b. 加载全部 Valve 官方装备/古董/常规核心装图标（88x64，用于无文字商店定位与底部 6+3 装备栏实时检测）
         aq_name_map = {a["slug"]: a["name_zh"] for a in data.get("antiques") or []}
         mat_name_map = {mid: m["name_zh"] for mid, m in (data.get("materials") or {}).items()}
+        inv_seen_ids: Dict[str, Tuple[int, np.ndarray, np.ndarray, str, str, str]] = {}
+        kind_prio = {"antique": 0, "extra_item": 1, "material": 2}
         for icon_path in self.client.item_icon_dir.glob("*.png"):
             stem = icon_path.stem
             if "__" not in stem:
@@ -296,15 +299,32 @@ class MidwayScreenRecognizer:
             if kind == "antique" and item_id in aq_name_map:
                 disp = aq_name_map[item_id]
             elif kind == "material" and item_id in mat_name_map:
-                # 若同一个 slug 既是古董又是材料，以 antique 优先避免重复模板
-                if item_id in aq_name_map:
-                    continue
                 disp = mat_name_map[item_id]
+            elif kind == "extra_item" and item_id in EXTRA_SHOP_ITEMS:
+                disp = EXTRA_SHOP_ITEMS[item_id]["name_zh"]
             else:
                 continue
-            parsed_it = self._prepare_template(icon_path, crop=(0.08, 0.92, 0.08, 0.92))
-            if parsed_it is not None:
-                self._item_templates[stem] = (parsed_it[0], parsed_it[1], kind, item_id, disp)
+
+            # 供底部装备栏匹配的完整原始图标（包含 27 古董 + 108 散件 + 55 常规核心大件）
+            raw_bgr = cv2.imdecode(np.fromfile(str(icon_path), dtype=np.uint8), cv2.IMREAD_COLOR)
+            if raw_bgr is not None and raw_bgr.size > 0:
+                raw_gray = cv2.cvtColor(raw_bgr, cv2.COLOR_BGR2GRAY)
+                pr = kind_prio.get(kind, 9)
+                if item_id not in inv_seen_ids or pr < inv_seen_ids[item_id][0]:
+                    inv_seen_ids[item_id] = (pr, raw_bgr, raw_gray, kind, item_id, disp)
+
+            # 供无文字商店图标匹配（保持原有 antique/material 精简集避免干扰商店定位）
+            if kind == "material" and item_id in aq_name_map:
+                continue
+            if kind in ("antique", "material"):
+                parsed_it = self._prepare_template(icon_path, crop=(0.08, 0.92, 0.08, 0.92))
+                if parsed_it is not None:
+                    self._item_templates[stem] = (parsed_it[0], parsed_it[1], kind, item_id, disp)
+
+        self._inventory_templates = [
+            (bgr_i, gray_i, k_i, id_i, nm_i)
+            for _, bgr_i, gray_i, k_i, id_i, nm_i in inv_seen_ids.values()
+        ]
 
         # 2. 构建 29 位英雄中英文名称词典
         hero_lex: List[Tuple[str, str, bool]] = []
@@ -1212,7 +1232,137 @@ class MidwayScreenRecognizer:
         }
 
     # ------------------------------------------------------------------
-    # 主入口：三通道并行（英雄头像 + 全屏 OCR + 装备图标模板）融合
+    # 通道 4：底部 Dota 2 装备栏（6 主槽 + 3 背包槽 + 魔晶灯）视觉图标检测
+    # ------------------------------------------------------------------
+    def _detect_inventory_items(self, bgr: np.ndarray) -> List[Dict[str, Any]]:
+        """扫描屏幕底部的 6 格主装备栏、3 格灰显背包槽及阿哈利姆魔晶亮灯状态，确定玩家已拥有的装备。"""
+        if not self._inventory_templates:
+            return []
+        H, W = bgr.shape[:2]
+        if W < 640 or H < 400:
+            return []
+        # 仅在 16:9 / 16:10 常规宽高比下按 HUD 比例定位（避免非标准截图误匹配）
+        aspect = float(W) / float(H)
+        if aspect < 1.45 or aspect > 2.2:
+            return []
+
+        tw = max(14, int(round(W * 0.0315)))
+        th = max(12, int(round(H * 0.042)))
+        pad_x = max(3, int(round(W * 0.0032)))
+        pad_y = max(3, int(round(H * 0.0055)))
+
+        # 经 2560x1440 / 1920x1080 实机校验的 6 主槽 + 3 背包槽坐标
+        xs = [(0.574, 0.608), (0.610, 0.644), (0.646, 0.680)]
+        ys = [(0.870, 0.919), (0.921, 0.970), (0.971, 0.998)]
+        detected: List[Dict[str, Any]] = []
+
+        # 预缩双尺度模板核心裁剪（兼容不同分辨率/槽边框厚度，同时避开左下附魔图标与右下蓝耗数字）
+        resized_main = []
+        resized_bp = []
+        scales_main = [(tw, th), (max(16, int(round(W * 0.0342))), max(13, int(round(H * 0.047))))]
+        for tbgr, tgray, kind, iid, nm in self._inventory_templates:
+            subs = []
+            for sw_i, sh_i in scales_main:
+                t_rs = cv2.resize(tbgr, (sw_i, sh_i), interpolation=cv2.INTER_AREA)
+                y0_s, y1_s = max(1, int(sh_i * 0.06)), max(8, int(sh_i * 0.76))
+                x0_s, x1_s = max(1, int(sw_i * 0.14)), max(8, int(sw_i * 0.86))
+                subs.append(t_rs[y0_s:y1_s, x0_s:x1_s])
+            resized_main.append((subs, kind, iid, nm))
+            g_rs = cv2.resize(tgray, (tw, th), interpolation=cv2.INTER_AREA)
+            resized_bp.append((g_rs, kind, iid, nm))
+        sub_x0, sub_x1 = max(1, int(tw * 0.14)), max(8, int(tw * 0.86))
+
+        for r_i, (y0p, y1p) in enumerate(ys):
+            is_bp = (r_i == 2)
+            for c_i, (x0p, x1p) in enumerate(xs):
+                sx0 = int(W * x0p)
+                sy0 = int(H * y0p)
+                sx1 = int(W * x1p)
+                sy1 = int(H * y1p)
+                rx0, rx1 = max(0, sx0 - pad_x), min(W, sx1 + pad_x)
+                ry0, ry1 = max(0, sy0 - (2 if is_bp else pad_y)), min(H, sy1 + (0 if is_bp else pad_y))
+                roi = bgr[ry0:ry1, rx0:rx1]
+                if roi.size == 0:
+                    continue
+                # 空装备槽为暗灰纯色底，标准差极低（< 18）直接跳过
+                if float(np.std(roi)) < 18.0:
+                    continue
+                slot_idx = r_i * 3 + c_i
+                best_sc = -1.0
+                second_sc = -1.0
+                best_hit: Optional[Tuple[str, str, str]] = None
+
+                if not is_bp:
+                    for subs, kind, iid, nm in resized_main:
+                        sc_item = -1.0
+                        for t_sub in subs:
+                            if t_sub.shape[0] >= roi.shape[0] or t_sub.shape[1] >= roi.shape[1]:
+                                continue
+                            s_cur = float(cv2.matchTemplate(roi, t_sub, cv2.TM_CCOEFF_NORMED).max())
+                            if s_cur > sc_item:
+                                sc_item = s_cur
+                        if sc_item > best_sc:
+                            if best_hit and best_hit[1] != iid:
+                                second_sc = best_sc
+                            best_sc = sc_item
+                            best_hit = (kind, iid, nm)
+                        elif best_hit and iid != best_hit[1] and sc_item > second_sc:
+                            second_sc = sc_item
+                    if best_hit and (best_sc >= 0.76 or (best_sc >= 0.71 and (best_sc - second_sc) >= 0.06)):
+                        detected.append({
+                            "slot": f"slot{slot_idx}",
+                            "kind": best_hit[0],
+                            "id": best_hit[1],
+                            "name": best_hit[2],
+                            "confidence": round(best_sc, 3),
+                            "box": [sx0, sy0, sx1 - sx0, sy1 - sy0],
+                        })
+                else:
+                    roi_g = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+                    th_c = max(6, min(th, roi_g.shape[0] - 3))
+                    if th_c < 7:
+                        continue
+                    for g_rs, kind, iid, nm in resized_bp:
+                        t_sub = g_rs[1:th_c, sub_x0:sub_x1]
+                        if t_sub.shape[0] >= roi_g.shape[0] or t_sub.shape[1] >= roi_g.shape[1]:
+                            continue
+                        sc = float(cv2.matchTemplate(roi_g, t_sub, cv2.TM_CCOEFF_NORMED).max())
+                        if sc > best_sc:
+                            if best_hit and best_hit[1] != iid:
+                                second_sc = best_sc
+                            best_sc = sc
+                            best_hit = (kind, iid, nm)
+                        elif best_hit and iid != best_hit[1] and sc > second_sc:
+                            second_sc = sc
+                    if best_hit and best_sc >= 0.78 and (best_sc - second_sc) >= 0.05:
+                        detected.append({
+                            "slot": f"backpack{c_i}",
+                            "kind": best_hit[0],
+                            "id": best_hit[1],
+                            "name": best_hit[2],
+                            "confidence": round(best_sc, 3),
+                            "box": [sx0, sy0, sx1 - sx0, sy1 - sy0],
+                        })
+
+        # 检测阿哈利姆魔晶指示灯（位于技能栏右侧、物品栏左侧 x: 54.4%~56.6%, y: 92.2%~95.4%）：亮青蓝光表示已吃魔晶
+        sh_roi = bgr[int(H * 0.922):int(H * 0.954), int(W * 0.544):int(W * 0.566)]
+        if sh_roi.size > 0:
+            b_ch, g_ch, r_ch = sh_roi[:, :, 0], sh_roi[:, :, 1], sh_roi[:, :, 2]
+            cyan_ratio = float(np.mean((b_ch > 180) & (g_ch > 140) & (r_ch < 105)))
+            if cyan_ratio >= 0.085:
+                detected.append({
+                    "slot": "shard",
+                    "kind": "extra_item",
+                    "id": "aghanims-shard",
+                    "name": "阿哈利姆魔晶",
+                    "confidence": round(min(0.95, 0.72 + cyan_ratio), 3),
+                    "box": [int(W * 0.544), int(H * 0.922), int(W * 0.022), int(H * 0.032)],
+                })
+
+        return detected
+
+    # ------------------------------------------------------------------
+    # 主入口：四通道并行（英雄头像 + 全屏 OCR + 装备图标模板 + 底部装备栏检测）融合
     # ------------------------------------------------------------------
     def recognize(self, bgr: np.ndarray, min_score: float = 0.54) -> Dict[str, Any]:
         t0 = time.perf_counter()
@@ -1221,13 +1371,15 @@ class MidwayScreenRecognizer:
         heroes_map = data["heroes"]
         H, W = bgr.shape[:2]
 
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        with ThreadPoolExecutor(max_workers=4) as pool:
             f_portrait = pool.submit(self._detect_heroes_by_portrait, bgr, min_score)
             f_ocr = pool.submit(self._detect_by_ocr, bgr)
             f_items = pool.submit(self._detect_shop_items_by_icon, bgr, 0.82, True, 12)
+            f_inv = pool.submit(self._detect_inventory_items, bgr)
             portrait_hits = f_portrait.result()
             ocr_res = f_ocr.result()
             icon_item_hits = f_items.result()
+            inventory_hits = f_inv.result()
 
         ocr_heroes = ocr_res["heroes"]
         raw_cards = list(ocr_res["choices"])
@@ -1522,6 +1674,19 @@ class MidwayScreenRecognizer:
                 2,
             )
 
+        # 用亮绿色标出底部装备栏识别到的已拥有装备
+        for inv_it in inventory_hits:
+            ib = inv_it.get("box")
+            if ib and len(ib) == 4:
+                ix, iy, iw, ih = ib
+                cv2.rectangle(
+                    preview,
+                    (int(round(ix * pv_scale)), int(round(iy * pv_scale))),
+                    (int(round((ix + iw) * pv_scale)), int(round((iy + ih) * pv_scale))),
+                    (90, 240, 140),
+                    2,
+                )
+
         ok, jpg_buf = cv2.imencode(".jpg", preview, [int(cv2.IMWRITE_JPEG_QUALITY), 84])
         preview_b64 = base64.b64encode(jpg_buf.tobytes()).decode("ascii") if ok else ""
 
@@ -1545,6 +1710,7 @@ class MidwayScreenRecognizer:
             "pick_cards": cards_out,
             "shop_items": shop_items_out,
             "shop_signals": shop_signals,
+            "detected_inventory": inventory_hits,
             "detected_boss": detected_boss,
             "total_heroes": len(squad_out),
             "total_cards": len(cards_out),

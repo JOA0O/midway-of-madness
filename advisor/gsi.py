@@ -29,25 +29,57 @@ def _strip_prefix(name: str, prefix: str) -> str:
 
 
 def _normalize_item_key(raw_item_name: str, known_material_ids: Set[str], known_antique_slugs: Set[str]) -> Optional[str]:
-    """将 Valve GSI 物品名（如 item_band_of_elvenskin / item_dragon_lance）映射到图鉴材料/古董 ID。"""
+    """将 Valve GSI 物品名（如 item_band_of_elvenskin / item_dragon_lance / item_ballista_dc）映射到图鉴材料/古董 ID。"""
     s = _strip_prefix(raw_item_name, "item_")
     if not s or s == "empty":
         return None
-    dashed = s.replace("_", "-")
-    if dashed in known_material_ids or dashed in known_antique_slugs:
-        return dashed
-    # 处理部分等级后缀（如 item_dagon_2 -> dagon-level-2, item_necronomicon_3 -> necronomicon-level-3）
-    m_lv = re.match(r"^(dagon|necronomicon)_(\d)$", s)
-    if m_lv:
-        cand = f"{m_lv.group(1)}-level-{m_lv.group(2)}"
-        if cand in known_material_ids:
-            return cand
-    if s == "dagon" and "dagon-level-1" in known_material_ids:
-        return "dagon-level-1"
-    if s == "necronomicon" and "necronomicon-level-1" in known_material_ids:
-        return "necronomicon-level-1"
-    # 处理常见别名差异（覆盖全部古董散件 + 常规 Dota 2 核心大件的 Valve 内部命名）
+    # 迷乱奇境活动自定义装备/古董可能带 _dc / dark_carnival_ / _antique 前后缀
+    cands = [s]
+    s_clean = s
+    for pref in ("dark_carnival_", "midway_", "dc_"):
+        if s_clean.startswith(pref):
+            s_clean = s_clean[len(pref):]
+            cands.append(s_clean)
+    for suf in ("_dc", "_dark_carnival", "_antique", "_midway"):
+        if s_clean.endswith(suf):
+            s_clean = s_clean[:-len(suf)]
+            cands.append(s_clean)
+
+    for cand_s in cands:
+        dashed = cand_s.replace("_", "-")
+        if dashed in known_material_ids or dashed in known_antique_slugs:
+            return dashed
+        # 处理部分等级后缀（如 item_dagon_2 -> dagon-level-2, item_necronomicon_3 -> necronomicon-level-3）
+        m_lv = re.match(r"^(dagon|necronomicon)_(\d)$", cand_s)
+        if m_lv:
+            cand = f"{m_lv.group(1)}-level-{m_lv.group(2)}"
+            if cand in known_material_ids:
+                return cand
+        if cand_s == "dagon" and "dagon-level-1" in known_material_ids:
+            return "dagon-level-1"
+        if cand_s == "necronomicon" and "necronomicon-level-1" in known_material_ids:
+            return "necronomicon-level-1"
+    s = cands[-1]
+    # 处理常见别名差异（覆盖全部古董散件 + 27 件古董 + 常规 Dota 2 核心大件的 Valve 内部命名）
     alias_map = {
+        "desolator_2": "stygian-desolator",
+        "fusion_rune": "trident",
+        "force_boots": "force-boots",
+        "enchanted_quiver": "enchanted-quiver",
+        "ballista": "ballista",
+        "trident": "trident",
+        "slippers_of_the_abyss": "slippers-of-the-abyss",
+        "treads_of_ermacor": "treads-of-ermacor",
+        "watchers_gaze": "watchers-gaze",
+        "giants_ring": "giants-ring",
+        "mirror_shield": "mirror-shield",
+        "pirate_hat": "pirate-hat",
+        "seer_stone": "seer-stone",
+        "fallen_sky": "fallen-sky",
+        "ex_machina": "ex-machina",
+        "book_of_shadows": "book-of-shadows",
+        "apex": "apex",
+        "demonicon": "demonicon",
         "helm_of_iron_will": "helm-of-iron-will",
         "ring_of_health": "ring-of-health",
         "boots": "boots-of-speed",
@@ -160,10 +192,14 @@ def parse_gsi_payload(
     kills = int(player_info.get("kills") or 0)
     est_lives_left = max(0, 2 - deaths)
 
-    # 扫描 6 格主物品栏 + 3 格背包 + 中立/古董槽 + 储藏处
+    # 扫描 6 格主物品栏 + 3 格背包 + 中立/古董槽 + 储藏处 + 已吸收的魔晶/神杖
     owned_materials: List[str] = []
     owned_antiques: List[str] = []
+    owned_counts: Dict[str, int] = {}
     raw_item_names: List[str] = []
+    has_items_snapshot = isinstance(items_info, dict) and any(
+        str(k).startswith(("slot", "stash", "neutral")) for k in items_info.keys()
+    )
     for slot_key, slot_val in items_info.items():
         if not isinstance(slot_val, dict):
             continue
@@ -173,10 +209,21 @@ def parse_gsi_payload(
         raw_item_names.append(iname)
         mapped = _normalize_item_key(iname, known_material_ids, known_antique_slugs)
         if mapped:
+            owned_counts[mapped] = owned_counts.get(mapped, 0) + 1
             if mapped in known_material_ids and mapped not in owned_materials:
                 owned_materials.append(mapped)
             if mapped in known_antique_slugs and mapped not in owned_antiques:
                 owned_antiques.append(mapped)
+
+    # Dota 2 中购买阿哈利姆魔晶/神杖后会被英雄直接吸收（不再占 6 格装备栏），需从 hero 字段检测！
+    if bool(hero_info.get("aghanims_shard")):
+        owned_counts["aghanims-shard"] = max(1, owned_counts.get("aghanims-shard", 0))
+        if "aghanims-shard" not in owned_materials:
+            owned_materials.append("aghanims-shard")
+    if bool(hero_info.get("aghanims_scepter")):
+        owned_counts["ultimate-scepter"] = max(1, owned_counts.get("ultimate-scepter", 0))
+        if "ultimate-scepter" not in owned_materials:
+            owned_materials.append("ultimate-scepter")
 
     # 技能当前等级统计
     ability_levels: List[Dict[str, Any]] = []
@@ -228,6 +275,8 @@ def parse_gsi_payload(
         "estimated_lives_left": est_lives_left,
         "owned_materials": owned_materials,
         "owned_antiques": owned_antiques,
+        "owned_counts": owned_counts,
+        "has_items_snapshot": has_items_snapshot,
         "raw_items": raw_item_names,
         "ability_levels": ability_levels,
         "inferred_stage": inferred_stage,

@@ -938,6 +938,9 @@ def build_hud_payload_from_scan(scan: Dict[str, Any]) -> Optional[Dict[str, Any]
             if not raw_it or not raw_it.get("box"):
                 continue
             anchor_boxes.append(raw_it["box"])
+            # 装备栏已拥有的装备不再在商店界面打任何标记（保持画面干净）
+            if ev_item.get("already_owned") or ev_item.get("action_code") == "already_owned":
+                continue
             code = ev_item.get("action_code", "optional")
             targets = ev_item.get("craft_targets") or []
             t_str = f"→{targets[0]['name_zh']}" if targets else ""
@@ -1421,6 +1424,380 @@ class TransparentHudOverlay:
             user32.ReleaseDC(None, screen_dc)
             return
 
+        old_obj = gdi32.SelectObject(mem_dc, hbmp)
+        try:
+            raw_bytes = bgra.tobytes()
+            ctypes.memmove(bits_ptr.value, raw_bytes, len(raw_bytes))
+            pt_dst = _POINT(ox, oy)
+            pt_src = _POINT(0, 0)
+            sz = _SIZE(w, h)
+            blend = _BLENDFUNCTION(AC_SRC_OVER, 0, 255, AC_SRC_ALPHA)
+            user32.UpdateLayeredWindow(
+                self._hwnd, screen_dc, ctypes.byref(pt_dst), ctypes.byref(sz),
+                mem_dc, ctypes.byref(pt_src), 0, ctypes.byref(blend), ULW_ALPHA,
+            )
+        finally:
+            gdi32.SelectObject(mem_dc, old_obj)
+            gdi32.DeleteObject(hbmp)
+            gdi32.DeleteDC(mem_dc)
+            user32.ReleaseDC(None, screen_dc)
+
+
+# ------------------------------------------------------------------
+# 左侧常驻「最适配古董」透明穿透面板（一直展示在屏幕左中空白区，右侧留给合成树）
+# ------------------------------------------------------------------
+def render_left_antique_canvas(panel_data: Dict[str, Any], screen_h: int = 1080) -> Image.Image:
+    """绘制屏幕左侧常驻「最适配古董」卡片（32-bit RGBA，紧凑窄栏不挡任务栏/商店/左下小地图）。"""
+    s = max(0.95, min(1.55, float(screen_h) / 1080.0))
+    antiques = (panel_data.get("antiques") or [])[:4]
+    pw = int(round(252 * s))
+    pad_x = int(round(9 * s))
+    pad_y = int(round(8 * s))
+    hdr_h = int(round(28 * s))
+    card_h = int(round(52 * s))
+    card_gap = int(round(6 * s))
+    foot_h = int(round(22 * s))
+
+    n_cards = max(1, len(antiques))
+    body_h = n_cards * card_h + max(0, n_cards - 1) * card_gap
+    ph = pad_y * 2 + hdr_h + body_h + int(round(7 * s)) + foot_h
+
+    canvas = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+
+    # 暗黑金边半透明面板底
+    sit_warn = str(panel_data.get("situation_tone") or "") == "warn"
+    border_col = (248, 118, 108, 210) if sit_warn else (238, 196, 88, 200)
+    draw.rounded_rectangle(
+        [2, 2, pw - 2, ph - 2],
+        radius=int(round(10 * s)),
+        fill=(10, 14, 22, 218),
+        outline=border_col,
+        width=max(2, int(round(1.6 * s))),
+    )
+
+    f_hdr = _get_font(int(round(12 * s)), bold=True)
+    f_name = _get_font(int(round(11.5 * s)), bold=True)
+    f_tag = _get_font(int(round(9.5 * s)), bold=True)
+    f_sub = _get_font(int(round(9.5 * s)), bold=False)
+
+    ix0, ix1 = pad_x, pw - pad_x
+    iw = ix1 - ix0
+
+    # 顶栏：★ 最适配古董 · 英雄名 + 右侧已检装备数
+    y = pad_y
+    hero_nm = str(panel_data.get("hero_name") or "未选英雄")
+    route_sh = str(panel_data.get("route_short") or "")
+    hdr_txt = f"★ 适配古董·{hero_nm}"
+    if route_sh and len(hero_nm) <= 4:
+        hdr_txt += f"({route_sh})"
+    owned_cnt = int(panel_data.get("owned_count") or 0)
+    inv_txt = f"已检{owned_cnt}装" if owned_cnt > 0 else "待检装"
+    itb = draw.textbbox((0, 0), inv_txt, font=f_tag)
+    inv_w = (itb[2] - itb[0]) + int(round(10 * s))
+    inv_h = (itb[3] - itb[1]) + int(round(6 * s))
+    inv_fill = (18, 56, 42, 230) if owned_cnt > 0 else (30, 36, 52, 210)
+    inv_fg = (128, 248, 192, 255) if owned_cnt > 0 else (164, 178, 204, 230)
+    draw.rounded_rectangle([ix1 - inv_w, y + 1, ix1, y + 1 + inv_h], radius=int(round(4 * s)), fill=inv_fill)
+    draw.text((ix1 - inv_w + int(round(5 * s)), y + 1 + (inv_h - (itb[3] - itb[1])) // 2 - itb[1]), inv_txt, fill=inv_fg, font=f_tag)
+
+    # 左侧标题截断防撞徽章
+    max_hw = max(40, iw - inv_w - int(round(6 * s)))
+    disp_hdr = hdr_txt
+    while len(disp_hdr) > 4:
+        htb = draw.textbbox((0, 0), disp_hdr, font=f_hdr)
+        if (htb[2] - htb[0]) <= max_hw:
+            break
+        disp_hdr = disp_hdr[:-1]
+    draw.text((ix0, y + int(round(2 * s))), disp_hdr, fill=(255, 224, 118, 255), font=f_hdr)
+    draw.line([(ix0, y + hdr_h - int(round(4 * s))), (ix1, y + hdr_h - int(round(4 * s)))], fill=(238, 196, 88, 85), width=1)
+
+    y += hdr_h
+    icon_w, icon_h = int(round(32 * s)), int(round(24 * s))
+
+    if not antiques:
+        draw.text((ix0, y + int(round(14 * s))), "选英雄或按 ] 识屏自动展示", fill=(168, 182, 206, 220), font=f_sub)
+        y += card_h
+    else:
+        for aq in antiques:
+            c_y0, c_y1 = y, y + card_h
+            is_owned = bool(aq.get("owned"))
+            own_ing = int(aq.get("owned_ing_cnt") or 0)
+            tot_ing = int(aq.get("total_ing") or 0)
+
+            if is_owned:
+                c_bg = (16, 40, 34, 222)
+                c_out = (72, 226, 158, 200)
+                accent_bar = (72, 232, 162, 240)
+            elif own_ing > 0:
+                c_bg = (36, 28, 14, 228)
+                c_out = (255, 204, 74, 225)
+                accent_bar = (255, 212, 76, 250)
+            else:
+                c_bg = (18, 24, 36, 216)
+                c_out = (84, 102, 134, 150)
+                accent_bar = (232, 188, 96, 190) if aq.get("grade") == "S" else (96, 184, 255, 190)
+
+            draw.rounded_rectangle([ix0, c_y0, ix1, c_y1], radius=int(round(6 * s)), fill=c_bg, outline=c_out, width=1)
+            draw.rounded_rectangle([ix0 + 1, c_y0 + 3, ix0 + max(3, int(round(3 * s))), c_y1 - 3], radius=2, fill=accent_bar)
+
+            # 古董官方小图标
+            ic_x = ix0 + int(round(7 * s))
+            ic_y = c_y0 + int(round(5 * s))
+            ic_img = _get_tree_icon("antique", str(aq.get("slug") or ""), icon_w, icon_h)
+            if ic_img is not None:
+                canvas.paste(ic_img, (ic_x, ic_y), ic_img)
+                draw.rectangle([ic_x, ic_y, ic_x + icon_w, ic_y + icon_h], outline=accent_bar, width=1)
+            else:
+                draw.rounded_rectangle([ic_x, ic_y, ic_x + icon_w, ic_y + icon_h], radius=3, fill=(32, 40, 58, 220), outline=accent_bar, width=1)
+
+            # 第 1 行：古董名 + 评级 + 右侧状态胶囊（√已有 / 差1件 / 价格）
+            tx = ic_x + icon_w + int(round(6 * s))
+            if is_owned:
+                st_txt, st_bg, st_fg = "√ 已有", (20, 74, 52, 240), (146, 255, 204, 255)
+            elif own_ing > 0 and tot_ing > 0:
+                miss = max(1, tot_ing - own_ing)
+                st_txt, st_bg, st_fg = f"{own_ing}/{tot_ing} 差{miss}", (78, 54, 12, 245), (255, 226, 118, 255)
+            else:
+                g_ch = str(aq.get("grade") or "A")
+                cost_v = int(aq.get("cost") or 0)
+                st_txt = f"{g_ch}·{cost_v}金" if cost_v > 0 else f"{g_ch}级"
+                st_bg = (52, 40, 14, 230) if g_ch == "S" else (24, 38, 58, 230)
+                st_fg = (255, 224, 126, 255) if g_ch == "S" else (168, 218, 255, 255)
+
+            stb = draw.textbbox((0, 0), st_txt, font=f_tag)
+            st_w = (stb[2] - stb[0]) + int(round(8 * s))
+            st_h = (stb[3] - stb[1]) + int(round(5 * s))
+            st_x = ix1 - st_w - int(round(5 * s))
+            st_y = c_y0 + int(round(5 * s))
+            draw.rounded_rectangle([st_x, st_y, st_x + st_w, st_y + st_h], radius=int(round(4 * s)), fill=st_bg)
+            draw.text((st_x + int(round(4 * s)), st_y + (st_h - (stb[3] - stb[1])) // 2 - stb[1]), st_txt, fill=st_fg, font=f_tag)
+
+            nm = str(aq.get("name_zh") or aq.get("slug") or "")
+            max_nw = max(32, st_x - tx - int(round(4 * s)))
+            disp_nm = nm
+            while len(disp_nm) > 2:
+                ntb = draw.textbbox((0, 0), disp_nm, font=f_name)
+                if (ntb[2] - ntb[0]) <= max_nw:
+                    break
+                disp_nm = disp_nm[:-1]
+            if disp_nm != nm:
+                disp_nm += "…"
+            nm_col = (148, 248, 200, 255) if is_owned else (255, 244, 214, 255)
+            draw.text((tx, c_y0 + int(round(5 * s))), disp_nm, fill=nm_col, font=f_name)
+
+            # 第 2 行：合成配方散件（已拥有的散件用翡翠绿 √ 标出，缺失件亮白/浅金）
+            ings = aq.get("ingredients") or []
+            ry = c_y0 + int(round(32 * s))
+            cx = ix0 + int(round(7 * s))
+            if is_owned:
+                rsn = str(aq.get("reason_short") or "核心古董已成型")
+                draw.text((cx, ry), f"已成型 · {rsn[:16]}", fill=(132, 224, 184, 235), font=f_sub)
+            elif ings:
+                pref = "合:"
+                ptb = draw.textbbox((0, 0), pref, font=f_sub)
+                draw.text((cx, ry), pref, fill=(154, 168, 192, 225), font=f_sub)
+                cx += (ptb[2] - ptb[0]) + int(round(3 * s))
+                for idx_i, ing in enumerate(ings[:3]):
+                    if idx_i > 0:
+                        plus_tb = draw.textbbox((0, 0), "+", font=f_sub)
+                        if cx + (plus_tb[2] - plus_tb[0]) > ix1 - int(round(12 * s)):
+                            break
+                        draw.text((cx, ry), "+", fill=(138, 152, 178, 210), font=f_sub)
+                        cx += (plus_tb[2] - plus_tb[0]) + int(round(2 * s))
+                    inm = str(ing.get("name_zh") or "")
+                    if len(inm) > 5:
+                        inm = inm[:5]
+                    tok = f"√{inm}" if ing.get("owned") else inm
+                    ttb = draw.textbbox((0, 0), tok, font=f_sub)
+                    if cx + (ttb[2] - ttb[0]) > ix1 - int(round(4 * s)):
+                        break
+                    tcol = (118, 246, 188, 255) if ing.get("owned") else (228, 234, 246, 245)
+                    draw.text((cx, ry), tok, fill=tcol, font=f_sub)
+                    cx += (ttb[2] - ttb[0]) + int(round(2 * s))
+            else:
+                rsn = str(aq.get("reason_short") or "")
+                draw.text((cx, ry), rsn[:18], fill=(186, 198, 220, 230), font=f_sub)
+
+            y += card_h + card_gap
+
+    # 底部 1 行：已检测装备栏速览
+    fy = ph - pad_y - foot_h + int(round(4 * s))
+    owned_names = panel_data.get("owned_names") or []
+    if owned_names:
+        inv_line = "栏:" + "·".join(owned_names[:4])
+    else:
+        inv_line = "GSI / ] 识屏自动同步装备栏"
+    while len(inv_line) > 6:
+        ftb = draw.textbbox((0, 0), inv_line, font=f_sub)
+        if (ftb[2] - ftb[0]) <= iw:
+            break
+        inv_line = inv_line[:-2] + "…"
+    draw.text((ix0, fy), inv_line, fill=(146, 196, 176, 230) if owned_names else (142, 156, 180, 215), font=f_sub)
+    return canvas
+
+
+class LeftAntiqueHud:
+    """独立线程管理的左侧常驻「最适配古董」透明鼠标穿透小窗（一直展示在左中空白区，与右侧合成树对称）。"""
+
+    CLASS_NAME = "D2MidwayLeftAntiqueHud"
+
+    def __init__(self) -> None:
+        self._cmd_q: queue.Queue = queue.Queue()
+        self._stop_evt = threading.Event()
+        self._ready_evt = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._hwnd: int = 0
+        self._enabled: bool = True
+        self._visible: bool = False
+        self._wndproc_ref = None
+        self._last_data: Optional[Dict[str, Any]] = None
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    @property
+    def visible(self) -> bool:
+        return self._visible
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._run_loop, daemon=True)
+        self._thread.start()
+        self._ready_evt.wait(timeout=3.0)
+
+    def stop(self) -> None:
+        self._stop_evt.set()
+        self._cmd_q.put(("quit", None))
+
+    def set_enabled(self, flag: bool, panel_data: Optional[Dict[str, Any]] = None) -> bool:
+        self._enabled = bool(flag)
+        if panel_data is not None:
+            self._last_data = panel_data
+        if self._enabled:
+            self.start()
+            if self._last_data is not None:
+                self.refresh(self._last_data)
+        else:
+            self.hide()
+        return self._enabled
+
+    def refresh(self, panel_data: Dict[str, Any]) -> None:
+        self._last_data = panel_data
+        if not self._enabled:
+            return
+        self.start()
+        sw = int(user32.GetSystemMetrics(0) or 1920)
+        sh = int(user32.GetSystemMetrics(1) or 1080)
+        img = render_left_antique_canvas(panel_data, screen_h=sh)
+        ox = max(6, int(round(sw * 0.005)))
+        # 紧贴左侧中段空白区（任务列表下方 y>=34%，左下小地图帘幕上方 y<=72%）
+        max_oy = max(12, int(round(sh * 0.72)) - img.height)
+        oy = min(max_oy, max(int(round(sh * 0.345)), int(round(sh * 0.355))))
+        self._cmd_q.put(("show", (ox, oy, img)))
+
+    def hide(self) -> None:
+        if not self._hwnd:
+            return
+        self._visible = False
+        self._cmd_q.put(("hide", None))
+
+    def _run_loop(self) -> None:
+        hinst = kernel32.GetModuleHandleW(None)
+
+        def _wnd_proc(hwnd, msg, wparam, lparam):
+            if msg == WM_DESTROY:
+                return 0
+            return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+        self._wndproc_ref = WNDPROC(_wnd_proc)
+        wc = _WNDCLASSEXW()
+        wc.cbSize = ctypes.sizeof(_WNDCLASSEXW)
+        wc.lpfnWndProc = self._wndproc_ref
+        wc.hInstance = hinst
+        wc.lpszClassName = self.CLASS_NAME
+        user32.RegisterClassExW(ctypes.byref(wc))
+
+        ex_style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+        hwnd = user32.CreateWindowExW(
+            ex_style, self.CLASS_NAME, "D2MidwayLeftAntiqueHud",
+            WS_POPUP, 0, 0, 100, 100, None, None, hinst, None,
+        )
+        self._hwnd = int(hwnd or 0)
+        self._ready_evt.set()
+        if not self._hwnd:
+            return
+
+        msg = wt.MSG()
+        while not self._stop_evt.is_set():
+            while user32.PeekMessageW(ctypes.byref(msg), self._hwnd, 0, 0, PM_REMOVE):
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+
+            latest_show = None
+            hide_req = False
+            try:
+                while True:
+                    cmd, payload = self._cmd_q.get_nowait()
+                    if cmd == "quit":
+                        self._stop_evt.set()
+                        break
+                    elif cmd == "hide":
+                        hide_req = True
+                        latest_show = None
+                    elif cmd == "show":
+                        latest_show = payload
+                        hide_req = False
+            except queue.Empty:
+                pass
+
+            if hide_req:
+                user32.ShowWindow(self._hwnd, SW_HIDE)
+                self._visible = False
+            elif latest_show is not None:
+                ox, oy, pil_rgba = latest_show
+                self._apply_rgba_surface(ox, oy, pil_rgba)
+                user32.ShowWindow(self._hwnd, SW_SHOWNOACTIVATE)
+                user32.SetWindowPos(
+                    self._hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+                self._visible = True
+
+            time.sleep(0.04)
+
+        if self._hwnd:
+            user32.DestroyWindow(self._hwnd)
+            self._hwnd = 0
+
+    def _apply_rgba_surface(self, ox: int, oy: int, pil_rgba: Image.Image) -> None:
+        rgba = np.array(pil_rgba.convert("RGBA"), dtype=np.uint8)
+        h, w = rgba.shape[:2]
+        alpha = rgba[:, :, 3].astype(np.uint16)
+        bgra = np.empty((h, w, 4), dtype=np.uint8)
+        bgra[:, :, 0] = ((rgba[:, :, 2].astype(np.uint16) * alpha) // 255).astype(np.uint8)
+        bgra[:, :, 1] = ((rgba[:, :, 1].astype(np.uint16) * alpha) // 255).astype(np.uint8)
+        bgra[:, :, 2] = ((rgba[:, :, 0].astype(np.uint16) * alpha) // 255).astype(np.uint8)
+        bgra[:, :, 3] = rgba[:, :, 3]
+
+        bmi = _BITMAPINFO()
+        bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+        bmi.bmiHeader.biWidth = w
+        bmi.bmiHeader.biHeight = -h
+        bmi.bmiHeader.biPlanes = 1
+        bmi.bmiHeader.biBitCount = 32
+        bmi.bmiHeader.biCompression = BI_RGB
+
+        screen_dc = user32.GetDC(None)
+        mem_dc = gdi32.CreateCompatibleDC(screen_dc)
+        bits_ptr = ctypes.c_void_p()
+        hbmp = gdi32.CreateDIBSection(screen_dc, ctypes.byref(bmi), DIB_RGB_COLORS, ctypes.byref(bits_ptr), None, 0)
+        if not hbmp or not bits_ptr.value:
+            gdi32.DeleteDC(mem_dc)
+            user32.ReleaseDC(None, screen_dc)
+            return
         old_obj = gdi32.SelectObject(mem_dc, hbmp)
         try:
             raw_bytes = bgra.tobytes()

@@ -20,6 +20,7 @@ const state = {
   presetSquads: [],
   overlayMode: false,
   hudEnabled: true,
+  leftHudEnabled: true,
   squad: [null, null, null, null],
   myHeroId: null,
   difficulty: "clown",
@@ -73,10 +74,12 @@ async function bootstrap() {
     state.presetSquads = data.preset_squads || [];
     state.overlayMode = Boolean(data.overlay_mode);
     state.hudEnabled = Boolean(data.hud_enabled);
+    state.leftHudEnabled = data.left_hud_enabled !== false;
     state.gsiStatus = data.gsi_status || null;
     state.gsiLive = data.gsi_live || null;
 
     updateHudToggleBtn();
+    updateLeftHudToggleBtn();
     updateGsiBadge();
 
     const diffHtml = state.difficulties.map((d) => `<option value="${d.id}">${d.name_zh}</option>`).join("");
@@ -118,6 +121,20 @@ function connectEvents() {
       applyGsiUpdate(JSON.parse(ev.data));
     } catch {}
   });
+  es.addEventListener("left_hud_state", (ev) => {
+    try {
+      const d = JSON.parse(ev.data);
+      state.leftHudEnabled = Boolean(d.enabled);
+      updateLeftHudToggleBtn();
+    } catch {}
+  });
+}
+
+function updateLeftHudToggleBtn() {
+  const b = $("btnToggleLeftHud");
+  if (!b) return;
+  b.textContent = state.leftHudEnabled ? "🏺 左古董:开" : "🏺 左古董:关";
+  b.className = state.leftHudEnabled ? "btn btn-gold pill-hide" : "btn btn-ghost pill-hide";
 }
 
 function updateGsiBadge() {
@@ -841,6 +858,18 @@ async function copySummary() {
 function bindEvents() {
   $("btnScan").onclick = triggerScreenScan;
   $("btnToggleHud").onclick = toggleHudMode;
+  $("btnToggleLeftHud").onclick = async () => {
+    const r = await (await fetch("/api/left-antique/toggle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: !state.leftHudEnabled }),
+    })).json();
+    if (r.ok) {
+      state.leftHudEnabled = Boolean(r.left_hud_enabled);
+      updateLeftHudToggleBtn();
+      showToast(state.leftHudEnabled ? "已开启左侧常驻最适配古董面板（按 ; 显隐）" : "已隐藏左侧古董面板", "info");
+    }
+  };
   $("btnGsiBadge").onclick = installGsiOneClick;
   $("btnInstallGsi").onclick = installGsiOneClick;
   $("btnDemoHud").onclick = triggerDemoHud;

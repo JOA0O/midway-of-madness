@@ -43,7 +43,7 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 from advisor.api_client import MidwayDataClient
 from advisor.engine import MidwayAdvisorEngine
 from advisor.gsi import get_gsi_install_status, install_gsi_config, parse_gsi_payload
-from advisor.hud_overlay import TransparentHudOverlay, build_hud_payload_from_scan
+from advisor.hud_overlay import LeftAntiqueHud, TransparentHudOverlay, build_hud_payload_from_scan
 from advisor.knowledge import DIFFICULTIES, EXTRA_BASE_MATERIALS, EXTRA_SHOP_ITEMS, ROLE_META, ROUTES
 from advisor.overlay import (
     GlobalHotkeyListener,
@@ -96,8 +96,39 @@ def create_app(
     overlay_mode: bool,
     state: Dict[str, Any],
     hud: Optional[TransparentHudOverlay] = None,
+    left_hud: Optional[LeftAntiqueHud] = None,
 ) -> Flask:
     app = Flask(__name__, static_folder=str(WEB_DIR), static_url_path="")
+
+    def _sync_left_antique_hud(force_hero_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """根据最新英雄/局势/已检测装备栏，实时刷新屏幕左侧常驻「最适配古董」面板。"""
+        cur_ctx = state.get("current_context") or {}
+        hid = force_hero_id or cur_ctx.get("my_hero_id")
+        if not hid:
+            return None
+        try:
+            panel_data = engine.build_left_antique_panel(
+                my_hero_id=hid,
+                ally_hero_ids=cur_ctx.get("ally_hero_ids") or [hid],
+                difficulty=cur_ctx.get("difficulty") or "clown",
+                route=cur_ctx.get("route") or "auto",
+                owned_materials=cur_ctx.get("owned_materials") or [],
+                owned_souvenirs=cur_ctx.get("owned_souvenirs") or [],
+                owned_augments=cur_ctx.get("owned_augments") or [],
+                act=int(cur_ctx.get("act") or 1),
+                current_gold=int(cur_ctx.get("current_gold") or 1500),
+                lives_left=int(cur_ctx.get("lives_left", 2)),
+                hp_pct=int(cur_ctx.get("hp_pct") or 100),
+                max_antiques=4,
+            )
+            state["left_antique_panel"] = panel_data
+            if left_hud is not None and left_hud.enabled:
+                left_hud.refresh(panel_data)
+            return panel_data
+        except Exception:
+            return None
+
+    state["sync_left_antique_hud"] = _sync_left_antique_hud
 
     @app.get("/")
     def index():
@@ -143,12 +174,14 @@ def create_app(
             "preset_squads": data.get("squads") or [],
             "overlay_mode": overlay_mode,
             "hud_enabled": bool(hud.enabled) if hud else False,
+            "left_hud_enabled": bool(left_hud.enabled) if left_hud else False,
             "hud_duration": int(state.get("hud_duration", 18)),
             "gsi_status": get_gsi_install_status(int(state.get("port", 17421))),
             "gsi_live": state.get("gsi_live"),
             "hotkeys": {
                 "scan": "] / Alt+S",
                 "hover": "' / Alt+H",
+                "left_hud": "; / Alt+A",
                 "toggle": "[ / Alt+D",
                 "copy": "\\ / Alt+C",
                 "opacity": "= / Alt+O",
@@ -174,24 +207,65 @@ def create_app(
 
         # 实时同步当前英雄、精确金币、背包散件/成品古董/常规核心装、剩余复活次数与关卡阶段到上下文
         cur_ctx = dict(state.get("current_context") or {})
+        prev_hero = cur_ctx.get("my_hero_id")
         if parsed["hero_id"]:
             cur_ctx["my_hero_id"] = parsed["hero_id"]
+            if prev_hero and prev_hero != parsed["hero_id"]:
+                state["visual_owned_materials"] = []
         if parsed["gold"] is not None:
             cur_ctx["current_gold"] = parsed["gold"]
-        merged_owned = list(dict.fromkeys((parsed["owned_materials"] or []) + (parsed["owned_antiques"] or [])))
-        if merged_owned:
-            cur_ctx["owned_materials"] = merged_owned
+
+        owned_counts = parsed.get("owned_counts") or {}
+        if owned_counts:
+            gsi_owned: List[str] = []
+            for k_it, c_it in owned_counts.items():
+                gsi_owned.extend([k_it] * max(1, int(c_it)))
+        else:
+            gsi_owned = list(dict.fromkeys((parsed["owned_materials"] or []) + (parsed["owned_antiques"] or [])))
+
+        if parsed.get("has_items_snapshot") or gsi_owned:
+            # 将 GSI 装备栏与最近一次视觉扫描到的装备栏合并（以各物品最大件数合并，既不丢自定义古董也能同步新买件）
+            vis_owned = list(state.get("visual_owned_materials") or [])
+            merged_cnt: Dict[str, int] = {}
+            for m_id in gsi_owned:
+                merged_cnt[m_id] = merged_cnt.get(m_id, 0) + 1
+            vis_cnt: Dict[str, int] = {}
+            for m_id in vis_owned:
+                vis_cnt[m_id] = vis_cnt.get(m_id, 0) + 1
+            for m_id, vc in vis_cnt.items():
+                if vc > merged_cnt.get(m_id, 0):
+                    merged_cnt[m_id] = vc
+            merged_list: List[str] = []
+            for m_id, mc in merged_cnt.items():
+                merged_list.extend([m_id] * mc)
+            cur_ctx["owned_materials"] = merged_list
+
         cur_ctx["act"] = parsed["inferred_act"]
         cur_ctx["lives_left"] = parsed.get("estimated_lives_left", 2)
         cur_ctx["hp_pct"] = parsed.get("hp_pct", 100)
         state["current_context"] = cur_ctx
 
-        # 仅在核心状态变化时通过 SSE 推送给前端，避免高频重绘
-        sig_keys = ("hero_id", "hero_level", "gold", "owned_materials", "inferred_stage", "ability_points")
+        # 仅在核心状态变化时通过 SSE 推送给前端并刷新左侧常驻适配古董面板
+        sig_keys = ("hero_id", "hero_level", "gold", "owned_materials", "owned_antiques", "inferred_stage", "ability_points", "estimated_lives_left")
         if any(parsed.get(k) != prev.get(k) for k in sig_keys):
             hub.publish("gsi_update", parsed)
+            if cur_ctx.get("my_hero_id"):
+                _sync_left_antique_hud()
 
         return jsonify({"ok": True})
+
+    @app.post("/api/left-antique/toggle")
+    def api_left_antique_toggle():
+        body = request.get_json(silent=True) or {}
+        if left_hud is None:
+            return jsonify({"ok": True, "left_hud_enabled": False})
+        target = bool(body["enabled"]) if "enabled" in body else (not left_hud.enabled)
+        panel_data = _sync_left_antique_hud() if target else state.get("left_antique_panel")
+        if target and panel_data is None:
+            panel_data = {"hero_name": "待选人", "route_short": "", "owned_count": 0, "owned_names": [], "antiques": []}
+        enabled = left_hud.set_enabled(target, panel_data=panel_data)
+        hub.publish("left_hud_state", {"enabled": enabled})
+        return jsonify({"ok": True, "left_hud_enabled": enabled})
 
     @app.get("/api/gsi/status")
     def api_gsi_status():
@@ -294,13 +368,36 @@ def create_app(
             return jsonify({"ok": False, "error": str(e)}), 500
 
     def _enrich_scan_with_eval(scan_res: Dict[str, Any], ctx: Dict[str, Any]) -> Dict[str, Any]:
-        """若截屏识别出三选一卡片或商店货架，自动结合当前局上下文跑实时打分/性价比与刷新建议。"""
-        cur_ctx = state.get("current_context") or {}
+        """若截屏识别出三选一卡片或商店货架，自动融合底部装备栏视觉检测结果并跑实时打分/性价比与刷新建议。"""
+        cur_ctx = dict(state.get("current_context") or {})
         my_hid = ctx.get("my_hero_id") or cur_ctx.get("my_hero_id")
         if not my_hid and scan_res.get("squad"):
             my_hid = scan_res["squad"][0]["hero_id"]
         if not my_hid:
             my_hid = "gyrocopter"
+
+        # 合并底部装备栏视觉识别到的已拥有装备（与 GSI/上下文互补，防漏检已持有古董与常规核心装）
+        vis_inv_ids = [it["id"] for it in (scan_res.get("detected_inventory") or []) if it.get("id")]
+        base_owned = list(ctx.get("owned_materials") or cur_ctx.get("owned_materials") or [])
+        if vis_inv_ids:
+            state["visual_owned_materials"] = list(vis_inv_ids)
+            merged_cnt: Dict[str, int] = {}
+            for m_id in base_owned:
+                merged_cnt[m_id] = merged_cnt.get(m_id, 0) + 1
+            vis_cnt: Dict[str, int] = {}
+            for m_id in vis_inv_ids:
+                vis_cnt[m_id] = vis_cnt.get(m_id, 0) + 1
+            for m_id, vc in vis_cnt.items():
+                if vc > merged_cnt.get(m_id, 0):
+                    merged_cnt[m_id] = vc
+            eff_owned: List[str] = []
+            for m_id, mc in merged_cnt.items():
+                eff_owned.extend([m_id] * mc)
+            cur_ctx["owned_materials"] = eff_owned
+            cur_ctx["my_hero_id"] = my_hid
+            state["current_context"] = cur_ctx
+        else:
+            eff_owned = base_owned
 
         cards = scan_res.get("pick_cards") or []
         if cards:
@@ -311,7 +408,7 @@ def create_app(
                     ally_hero_ids=ctx.get("ally_hero_ids") or cur_ctx.get("ally_hero_ids") or [],
                     difficulty=ctx.get("difficulty") or cur_ctx.get("difficulty") or "clown",
                     route=ctx.get("route") or cur_ctx.get("route") or "auto",
-                    owned_materials=ctx.get("owned_materials") or cur_ctx.get("owned_materials") or [],
+                    owned_materials=eff_owned,
                     owned_souvenirs=ctx.get("owned_souvenirs") or cur_ctx.get("owned_souvenirs") or [],
                     owned_augments=ctx.get("owned_augments") or cur_ctx.get("owned_augments") or [],
                     act=int(ctx.get("act") or cur_ctx.get("act") or 1),
@@ -344,7 +441,7 @@ def create_app(
                     free_rerolls=free_r,
                     reroll_cost=int(rcost),
                     act=int(ctx.get("act") or cur_ctx.get("act") or 1),
-                    owned_materials=ctx.get("owned_materials") or cur_ctx.get("owned_materials") or [],
+                    owned_materials=eff_owned,
                     owned_souvenirs=ctx.get("owned_souvenirs") or cur_ctx.get("owned_souvenirs") or [],
                     owned_augments=ctx.get("owned_augments") or cur_ctx.get("owned_augments") or [],
                     lives_left=int(ctx.get("lives_left") if ctx.get("lives_left") is not None else cur_ctx.get("lives_left", 2)),
@@ -353,6 +450,8 @@ def create_app(
                 scan_res["shop_eval"] = sev
             except Exception:
                 pass
+
+        _sync_left_antique_hud(force_hero_id=my_hid)
         return scan_res
 
     def _push_hud_overlay(scan_res: Dict[str, Any]) -> bool:
@@ -539,6 +638,7 @@ def create_app(
             )
             state["last_share_summary"] = result.get("share_summary", "")
             state["last_analysis"] = result
+            _sync_left_antique_hud(force_hero_id=my_hero_id)
             return jsonify({"ok": True, "analysis": result})
         except Exception as e:
             return jsonify({"ok": False, "error": str(e)}), 400
@@ -741,6 +841,8 @@ def main() -> None:
     hub = EventHub()
     hud = TransparentHudOverlay()
     hud.start()
+    left_hud = LeftAntiqueHud()
+    left_hud.start()
     state: Dict[str, Any] = {
         "port": port,
         "last_share_summary": "",
@@ -761,7 +863,7 @@ def main() -> None:
 
     flask_app = create_app(
         client, engine, recognizer, hub, overlay_mode, state,
-        hud=hud,
+        hud=hud, left_hud=left_hud,
     )
     ctrl = OverlayWindowController(url)
 
@@ -796,8 +898,31 @@ def main() -> None:
             print("[迷乱奇境助手] 热键触发：智能截屏识别（三选一卡片 + 4人小队阵容）...", flush=True)
             hub.publish("toast", {"type": "info", "text": "已触发智能截屏识别（三选一卡片 + 4人小队）..."})
             res = _run_clean_scan()
-            cur_ctx = state.get("current_context") or {}
+            cur_ctx = dict(state.get("current_context") or {})
             my_hid = cur_ctx.get("my_hero_id") or (res["squad"][0]["hero_id"] if res.get("squad") else "gyrocopter")
+            # 融合底部装备栏视觉检测到的已拥有装备（与 GSI 互补），确保已拥有装备不再打标！
+            vis_inv_ids = [it["id"] for it in (res.get("detected_inventory") or []) if it.get("id")]
+            base_owned = list(cur_ctx.get("owned_materials") or [])
+            if vis_inv_ids:
+                state["visual_owned_materials"] = list(vis_inv_ids)
+                merged_cnt: Dict[str, int] = {}
+                for m_id in base_owned:
+                    merged_cnt[m_id] = merged_cnt.get(m_id, 0) + 1
+                vis_cnt: Dict[str, int] = {}
+                for m_id in vis_inv_ids:
+                    vis_cnt[m_id] = vis_cnt.get(m_id, 0) + 1
+                for m_id, vc in vis_cnt.items():
+                    if vc > merged_cnt.get(m_id, 0):
+                        merged_cnt[m_id] = vc
+                eff_owned: List[str] = []
+                for m_id, mc in merged_cnt.items():
+                    eff_owned.extend([m_id] * mc)
+                cur_ctx["owned_materials"] = eff_owned
+                cur_ctx["my_hero_id"] = my_hid
+                state["current_context"] = cur_ctx
+            else:
+                eff_owned = base_owned
+
             cards = res.get("pick_cards") or []
             if cards:
                 res["choice_eval"] = engine.evaluate_choices(
@@ -806,7 +931,7 @@ def main() -> None:
                     ally_hero_ids=cur_ctx.get("ally_hero_ids") or [],
                     difficulty=cur_ctx.get("difficulty") or "clown",
                     route=cur_ctx.get("route") or "auto",
-                    owned_materials=cur_ctx.get("owned_materials") or [],
+                    owned_materials=eff_owned,
                     owned_souvenirs=cur_ctx.get("owned_souvenirs") or [],
                     owned_augments=cur_ctx.get("owned_augments") or [],
                     act=int(cur_ctx.get("act") or 1),
@@ -830,23 +955,27 @@ def main() -> None:
                     free_rerolls=free_r,
                     reroll_cost=int(rcost),
                     act=int(cur_ctx.get("act") or 1),
-                    owned_materials=cur_ctx.get("owned_materials") or [],
+                    owned_materials=eff_owned,
                     owned_souvenirs=cur_ctx.get("owned_souvenirs") or [],
                     owned_augments=cur_ctx.get("owned_augments") or [],
                     lives_left=int(cur_ctx.get("lives_left", 2)),
                     hp_pct=int(cur_ctx.get("hp_pct") or 100),
                 )
+            # 立刻刷新左侧常驻「最适配古董」面板（带最新装备栏拥有状态）
+            if state.get("sync_left_antique_hud"):
+                state["sync_left_antique_hud"](force_hero_id=my_hid)
             state["last_scan"] = res
             cap_dbg = res.get("capture") or {}
             det_items_dbg = [
                 f"{it['name']}({it.get('source','ocr')}:{it['box']})"
                 for it in (res.get("shop_items") or res.get("pick_cards") or [])
             ]
+            inv_dbg = [it["name"] for it in (res.get("detected_inventory") or [])]
             mid_dbg = ""
             if res["total_shop_items"] == 0 and res["total_cards"] < 3 and res.get("debug_mid_ocr"):
                 mid_dbg = f" | 中区OCR={res['debug_mid_ocr']}"
             print(
-                f"[迷乱奇境助手] 识别完成：{res['total_shop_items']} 件商店货 / {res['total_cards']} 张候选卡 / {res['total_heroes']} 名英雄 "
+                f"[迷乱奇境助手] 识别完成：{res['total_shop_items']} 件商店货 / {res['total_cards']} 张候选卡 / {res['total_heroes']} 名英雄 / 装备栏={inv_dbg} "
                 f"| cap={cap_dbg.get('source')}@{cap_dbg.get('origin_x',0)},{cap_dbg.get('origin_y',0)} {cap_dbg.get('width',0)}x{cap_dbg.get('height',0)} "
                 f"| 命中={det_items_dbg}{mid_dbg} ({res['elapsed_ms']}ms)",
                 flush=True,
@@ -960,6 +1089,14 @@ def main() -> None:
         finally:
             scan_lock.release()
 
+    def _on_hotkey_toggle_left_hud() -> None:
+        target = not left_hud.enabled
+        pdata = state["sync_left_antique_hud"]() if (target and state.get("sync_left_antique_hud")) else state.get("left_antique_panel")
+        enabled = left_hud.set_enabled(target, panel_data=pdata)
+        play_cue("pick" if enabled else "trigger")
+        hub.publish("left_hud_state", {"enabled": enabled})
+        hub.publish("toast", {"type": "info", "text": "已开启左侧常驻适配古董面板（按 ; 显隐）" if enabled else "已隐藏左侧常驻适配古董面板"})
+
     hotkeys = GlobalHotkeyListener(
         on_scan=_on_hotkey_scan,
         on_toggle=_on_hotkey_toggle,
@@ -967,6 +1104,7 @@ def main() -> None:
         on_opacity=_on_hotkey_opacity,
         on_clear_hud=_on_hotkey_clear_hud,
         on_hover_scan=_on_hotkey_hover,
+        on_toggle_left_hud=_on_hotkey_toggle_left_hud,
     )
     hotkeys.start()
 
@@ -977,7 +1115,7 @@ def main() -> None:
     server_thread.start()
     print(f"[迷乱奇境助手] 本地服务已启动：{url}（官方 GSI 接收地址：{url}api/gsi）", flush=True)
     print(
-        "[迷乱奇境助手] 游戏内热键：] 全屏原位标星 | ' 鼠标悬停微扫 | - 清除星标 | [ 显隐主面板 | \\ 复制摘要 | = 切透明度",
+        "[迷乱奇境助手] 游戏内热键：] 全屏原位标星+右侧合成树 | ' 鼠标悬停微扫 | ; 左侧适配古董常驻 | - 清除星标 | [ 显隐主面板 | \\ 复制摘要 | = 切透明度",
         flush=True,
     )
 
@@ -995,6 +1133,7 @@ def main() -> None:
         pass
     finally:
         hotkeys.stop()
+        left_hud.stop()
         hud.stop()
 
 

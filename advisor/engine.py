@@ -1847,9 +1847,13 @@ class MidwayAdvisorEngine:
 
         owned_mat_set = set(owned_materials or [])
         owned_sv_set = set(owned_souvenirs or [])
+        owned_counts: Dict[str, int] = {}
+        for mid_o in (owned_materials or []):
+            owned_counts[mid_o] = owned_counts.get(mid_o, 0) + 1
         rev_index = self._build_reverse_recipe_index(data)
         std_rev_index = self._build_standard_reverse_index(data)
-        aq_top = {a["slug"]: a for a in analysis["antiques_plan"]["recommended"]}
+        # 仅对「尚未拥有」的推荐古董做散件打分，避免已合成古董（如已有弩炮）还继续给其散件打高分！
+        aq_top = {a["slug"]: a for a in analysis["antiques_plan"]["recommended"] if a["slug"] not in owned_mat_set}
         aq_raw_map = {a["slug"]: a for a in data.get("antiques") or []}
         mat_map = data.get("materials") or {}
         aug_map = {a["id"]: a for a in data.get("augments") or []}
@@ -1891,10 +1895,12 @@ class MidwayAdvisorEngine:
                 "strategy_tag": s_tag,
             }
 
-        # 构建全部英雄池古董的完整评分字典（不仅限于 Top 6）
+        # 构建全部英雄池「尚未拥有」古董的完整评分字典（不仅限于 Top 6）
         all_hero_aqs = dict(aq_top)
         for aq in data.get("antiques") or []:
             sl = aq["slug"]
+            if sl in owned_mat_set:
+                continue
             if sl not in all_hero_aqs and ((not aq.get("hero_pools")) or my_hero_id in aq.get("hero_pools")):
                 role_w = ROUTES[active_route]["antique_roles"].get(aq.get("role", "hybrid"), 0.8)
                 sc = min(90.0, 32.0 + TIER_BASE_SCORE.get(aq.get("priority_tier", "B"), 12.0) + role_w * 10.0)
@@ -1911,11 +1917,31 @@ class MidwayAdvisorEngine:
                     "reasons": [f"英雄古董池 {aq.get('priority_tier', 'B')} 级"],
                 }
 
-        top2_aq_slugs = {
-            a["slug"]
-            for a in (analysis["antiques_plan"]["recommended"] or [])
-            if a["slug"] not in owned_mat_set
-        }
+        # 统计任意单件「未拥有核心古董/常规核心装」配方对某散件的最大需求数量（判断是否真的需要第 2 件）
+        max_mat_req: Dict[str, int] = {}
+        for aq in data.get("antiques") or []:
+            sl = aq["slug"]
+            if sl in owned_mat_set or sl not in all_hero_aqs:
+                continue
+            recs = aq.get("recipes") or []
+            if recs:
+                cnt_map: Dict[str, int] = {}
+                for ing in recs[0].get("ingredients") or []:
+                    iid = ing["id"] if isinstance(ing, dict) else str(ing)
+                    cnt_map[iid] = cnt_map.get(iid, 0) + 1
+                for iid, c_req in cnt_map.items():
+                    if c_req > max_mat_req.get(iid, 0):
+                        max_mat_req[iid] = c_req
+        for ex_id, ex in EXTRA_SHOP_ITEMS.items():
+            if ex_id in owned_mat_set or ex_id not in std_core_scores:
+                continue
+            cnt_map = {}
+            for iid in ex.get("ingredients") or []:
+                cnt_map[iid] = cnt_map.get(iid, 0) + 1
+            for iid, c_req in cnt_map.items():
+                if c_req > max_mat_req.get(iid, 0):
+                    max_mat_req[iid] = c_req
+
         # 取前 2 件尚未拥有的核心古董作为主冲目标
         unowned_aqs = [a["slug"] for a in (analysis["antiques_plan"]["recommended"] or []) if a["slug"] not in owned_mat_set]
         top2_aq_slugs = set(unowned_aqs[:2])
@@ -2081,45 +2107,71 @@ class MidwayAdvisorEngine:
                     reasons = ["非当前英雄主池纪念品，建议跳过"]
                     price_eff = "性价比偏低"
 
-            # 限时折扣实惠加成：若商店实价打折（-20% 折扣等）且该件本身有用，给性价比加分！
-            if not is_discounted and std_ref_cost > 0 and 0 < price <= int(std_ref_cost * 0.86):
-                is_discounted = True
-            if is_discounted and score >= 56.0:
-                score = min(99.0, round(score + 5.0, 1))
-                saved = max(0, std_ref_cost - price) if std_ref_cost > price else 0
-                reasons.insert(0, f"🏷 限时折扣特惠（立省 {saved} 金）" if saved > 0 else "🏷 限时折扣特惠，性价比暴涨")
+            # 检查装备栏/纪念品是否已经拥有该件（已经有了的就别再标记重复买！）
+            already_owned = False
+            if kind in ("antique", "extra_item") and cid in owned_mat_set:
+                already_owned = True
+            elif kind == "souvenir" and cid in owned_sv_set:
+                already_owned = True
+            elif kind == "material" and cid in owned_mat_set:
+                # 除非某条未拥有核心配方明确需要双份该散件且当前只持有 1 份，否则视为已有不再标记
+                need_cnt = max_mat_req.get(cid, 1)
+                if owned_counts.get(cid, 1) >= need_cnt:
+                    already_owned = True
 
-            grade, _ = _score_to_grade(score)
-            can_afford = current_gold >= price
-            safe_after_buyback = (current_gold - price) >= buyback_gold
-
-            # 购买决策标签（同时考虑性价比与买命安全线）
-            if score >= 80:
-                if can_afford and (safe_after_buyback or act == 1 and diff["tier"] <= 2):
-                    action_tag = "🔥 必买（核心质变）"
-                    action_code = "must_buy"
-                elif can_afford:
-                    action_tag = "⚠ 核心件（买了会破买命线）"
-                    action_code = "caution_buy"
-                else:
-                    action_tag = "🔒 金币不足（记住配方）"
-                    action_code = "cant_afford"
-            elif score >= 65:
-                if can_afford and safe_after_buyback:
-                    action_tag = "⭐ 高性价比（推荐买）"
-                    action_code = "good_buy"
-                elif can_afford:
-                    action_tag = "🛡 留买命金暂缓"
-                    action_code = "hold_buyback"
-                else:
-                    action_tag = "⏭ 金币不足跳过"
-                    action_code = "cant_afford"
-            elif score >= 50:
-                action_tag = "👍 可选过渡（钱多再买）"
-                action_code = "optional"
+            if already_owned:
+                score = 0.0
+                grade = "C"
+                price_eff = "装备栏已有"
+                action_tag = "√ 已有（不再标记）"
+                action_code = "already_owned"
+                is_antique_rush = False
+                rush_tier = "none"
+                rush_badge = ""
+                item_badge = ""
+                reasons = ["装备栏已检测到拥有此装备，自动跳过不再标记"]
+                can_afford = current_gold >= price
+                safe_after_buyback = (current_gold - price) >= buyback_gold
             else:
-                action_tag = "⏭ 跳过（性价比低）"
-                action_code = "skip"
+                # 限时折扣实惠加成：若商店实价打折（-20% 折扣等）且该件本身有用，给性价比加分！
+                if not is_discounted and std_ref_cost > 0 and 0 < price <= int(std_ref_cost * 0.86):
+                    is_discounted = True
+                if is_discounted and score >= 56.0:
+                    score = min(99.0, round(score + 5.0, 1))
+                    saved = max(0, std_ref_cost - price) if std_ref_cost > price else 0
+                    reasons.insert(0, f"🏷 限时折扣特惠（立省 {saved} 金）" if saved > 0 else "🏷 限时折扣特惠，性价比暴涨")
+
+                grade, _ = _score_to_grade(score)
+                can_afford = current_gold >= price
+                safe_after_buyback = (current_gold - price) >= buyback_gold
+
+                # 购买决策标签（同时考虑性价比与买命安全线）
+                if score >= 80:
+                    if can_afford and (safe_after_buyback or act == 1 and diff["tier"] <= 2):
+                        action_tag = "🔥 必买（核心质变）"
+                        action_code = "must_buy"
+                    elif can_afford:
+                        action_tag = "⚠ 核心件（买了会破买命线）"
+                        action_code = "caution_buy"
+                    else:
+                        action_tag = "🔒 金币不足（记住配方）"
+                        action_code = "cant_afford"
+                elif score >= 65:
+                    if can_afford and safe_after_buyback:
+                        action_tag = "⭐ 高性价比（推荐买）"
+                        action_code = "good_buy"
+                    elif can_afford:
+                        action_tag = "🛡 留买命金暂缓"
+                        action_code = "hold_buyback"
+                    else:
+                        action_tag = "⏭ 金币不足跳过"
+                        action_code = "cant_afford"
+                elif score >= 50:
+                    action_tag = "👍 可选过渡（钱多再买）"
+                    action_code = "optional"
+                else:
+                    action_tag = "⏭ 跳过（性价比低）"
+                    action_code = "skip"
 
             evaluated_items.append({
                 "slot_label": slot_label,
@@ -2135,6 +2187,7 @@ class MidwayAdvisorEngine:
                 "price_eff": price_eff,
                 "action_tag": action_tag,
                 "action_code": action_code,
+                "already_owned": already_owned,
                 "can_afford": can_afford,
                 "safe_after_buyback": safe_after_buyback,
                 "craft_targets": craft_targets,
@@ -2498,6 +2551,109 @@ class MidwayAdvisorEngine:
             strat_line = f"攻略主冲古董：{aq_names}" + (f" · 常规:{std_name}" if std_name else "")
 
         return picked[:max_trees], strat_line
+
+    def build_left_antique_panel(
+        self,
+        my_hero_id: str,
+        ally_hero_ids: Optional[List[str]] = None,
+        difficulty: str = "clown",
+        route: str = "auto",
+        owned_materials: Optional[List[str]] = None,
+        owned_souvenirs: Optional[List[str]] = None,
+        owned_augments: Optional[List[str]] = None,
+        act: int = 1,
+        current_gold: int = 1500,
+        lives_left: int = 2,
+        hp_pct: int = 100,
+        max_antiques: int = 4,
+    ) -> Dict[str, Any]:
+        """生成屏幕左侧常驻「最适配古董」面板数据（结合当前英雄、实时局势与已检测装备栏进度）。"""
+        data = self.client.get_data()
+        heroes_map = data["heroes"]
+        if my_hero_id not in heroes_map:
+            my_hero_id = next(iter(heroes_map))
+
+        analysis = self.analyze(
+            my_hero_id=my_hero_id,
+            ally_hero_ids=ally_hero_ids or [my_hero_id],
+            difficulty=difficulty,
+            route=route,
+            owned_materials=owned_materials,
+            owned_souvenirs=owned_souvenirs,
+            owned_augments=owned_augments,
+            act=act,
+            current_gold=current_gold,
+            lives_left=lives_left,
+            hp_pct=hp_pct,
+        )
+        my_hero = heroes_map[my_hero_id]
+        active_route = analysis["routes"]["selected"]
+        route_short = (ROUTES.get(active_route, {}).get("name_zh") or "").split("/")[0].strip()
+        owned_set = set(owned_materials or [])
+        mat_map = data.get("materials") or {}
+        aq_raw_map = {a["slug"]: a for a in data.get("antiques") or []}
+
+        # 已检测到的装备中文名摘要（供玩家一眼确认装备栏已同步）
+        owned_names: List[str] = []
+        for oid in owned_materials or []:
+            if oid in aq_raw_map:
+                nm = aq_raw_map[oid]["name_zh"]
+            elif oid in EXTRA_SHOP_ITEMS:
+                nm = EXTRA_SHOP_ITEMS[oid]["name_zh"]
+            elif oid in mat_map:
+                nm = mat_map[oid]["name_zh"]
+            else:
+                continue
+            if nm not in owned_names:
+                owned_names.append(nm)
+
+        antiques_out: List[Dict[str, Any]] = []
+        for aq in (analysis["antiques_plan"]["recommended"] or [])[:max_antiques]:
+            slug = aq["slug"]
+            is_owned = slug in owned_set
+            recs = aq.get("recipes") or []
+            ings_out = []
+            owned_ing_cnt = 0
+            if recs:
+                for ing in recs[0].get("ingredients") or []:
+                    iid = ing["id"]
+                    ing_owned = is_owned or (iid in owned_set)
+                    if ing_owned:
+                        owned_ing_cnt += 1
+                    ings_out.append({
+                        "id": iid,
+                        "name_zh": ing.get("name_zh") or mat_map.get(iid, {}).get("name_zh") or iid,
+                        "owned": ing_owned,
+                    })
+            total_ing = len(ings_out)
+            comp_pct = 100.0 if is_owned else (round(100.0 * owned_ing_cnt / total_ing, 1) if total_ing else 0.0)
+            rsn = (aq.get("reasons") or [aq.get("short_summary", "")])[0]
+            antiques_out.append({
+                "slug": slug,
+                "name_zh": aq["name_zh"],
+                "grade": aq.get("grade", "A"),
+                "score": float(aq.get("score", 72.0)),
+                "cost": int(aq.get("item_cost", 0)),
+                "role_zh": aq.get("role_zh", ""),
+                "owned": is_owned,
+                "owned_ing_cnt": owned_ing_cnt,
+                "total_ing": total_ing,
+                "completion_pct": comp_pct,
+                "reason_short": str(rsn)[:22],
+                "ingredients": ings_out,
+            })
+
+        sit = analysis.get("situation") or {}
+        return {
+            "hero_id": my_hero_id,
+            "hero_name": my_hero["name_zh"],
+            "route_short": route_short,
+            "situation_tone": sit.get("tone", "good"),
+            "situation_tag": sit.get("status_tag", ""),
+            "owned_count": len(owned_names),
+            "owned_names": owned_names[:8],
+            "antiques": antiques_out,
+        }
 
     # ------------------------------------------------------------------
     # 8. 首领速查（按难度动态提醒）
