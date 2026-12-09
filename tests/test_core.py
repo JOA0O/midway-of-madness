@@ -234,7 +234,7 @@ class TestMidwayAdvisor(unittest.TestCase):
         )
         self.assertEqual(res_c["reroll_decision"]["decision"], "reroll_free")
 
-        # 场景 D：全偏题货架 + 无免费刷新但余钱充裕 → 建议花钱刷一次
+        # 场景 D：第三幕全偏题货架 + 无免费刷新但余钱充裕 → 终局爆发期建议花钱刷一次（一/二幕应省刷新到三幕）
         res_d = self.engine.evaluate_shop(
             shop_items=[{"kind": "material", "id": "aether-lens", "name": "以太透镜"}],
             my_hero_id="gyrocopter",
@@ -243,7 +243,7 @@ class TestMidwayAdvisor(unittest.TestCase):
             current_gold=2400,
             free_rerolls=0,
             reroll_cost=100,
-            act=2,
+            act=3,
         )
         self.assertEqual(res_d["reroll_decision"]["decision"], "reroll_yes")
 
@@ -922,6 +922,138 @@ class TestMidwayAdvisor(unittest.TestCase):
         )
         self.assertEqual(pdata["route_short"], "冷却融王")
         self.assertIn("spell-prism", [a["slug"] for a in pdata["antiques"][:3]])
+
+    def test_20_three_million_match_strategy_rules(self) -> None:
+        """验证 BV1YJCiz7EKX 三百万局数据策略全面生效：分阶段刷新纪律、强化升级器必买、分幕特惠校准、高胜率异常纪念品、防货架污染与300万局铁律手册。"""
+        # 1) 分阶段付费刷新纪律：一幕与二幕严控付费刷新（返回 hold_save），免费刷新照常使用，三幕放开付费刷新（reroll_yes）
+        for act_early in (1, 2):
+            ev_early = self.engine.evaluate_shop(
+                shop_items=[{"kind": "material", "id": "aether-lens", "name": "以太透镜"}],
+                my_hero_id="gyrocopter",
+                ally_hero_ids=["gyrocopter"],
+                difficulty="buffoon",
+                current_gold=2200,
+                free_rerolls=0,
+                reroll_cost=100,
+                act=act_early,
+            )
+            self.assertEqual(
+                ev_early["reroll_decision"]["decision"],
+                "hold_save",
+                f"第 {act_early} 幕偏题货架不应建议付费刷新: {ev_early['reroll_decision']}",
+            )
+        ev_act3 = self.engine.evaluate_shop(
+            shop_items=[{"kind": "material", "id": "aether-lens", "name": "以太透镜"}],
+            my_hero_id="gyrocopter",
+            ally_hero_ids=["gyrocopter"],
+            difficulty="buffoon",
+            current_gold=2400,
+            free_rerolls=0,
+            reroll_cost=100,
+            act=3,
+        )
+        self.assertEqual(ev_act3["reroll_decision"]["decision"], "reroll_yes")
+
+        # 2) 强化升级器（跳过掉 8% 胜率）→ 商店必买 S+
+        ev_upg = self.engine.evaluate_shop(
+            shop_items=[
+                {"kind": "augment", "id": "item_dark_carnival_socket_tool_upgrade", "name": "强化升级器", "price": 600},
+            ],
+            my_hero_id="gyrocopter",
+            ally_hero_ids=["gyrocopter"],
+            difficulty="buffoon",
+            current_gold=2000,
+            act=2,
+        )
+        upg_it = ev_upg["items"][0]
+        self.assertGreaterEqual(upg_it["score"], 92.0)
+        self.assertEqual(upg_it["action_code"], "must_buy")
+        self.assertIn("-8%", upg_it["item_badge"])
+
+        # 3) 限时特惠分幕校准：一幕常规特惠（如洞察烟斗）明显低于三幕，而一幕魔晶依然保持高分必买
+        ev_lto1 = self.engine.evaluate_shop(
+            shop_items=[
+                {"kind": "extra_item", "id": "pipe-of-insight", "name": "洞察烟斗", "price": 2900},
+                {"kind": "extra_item", "id": "aghanims-shard", "name": "阿哈利姆魔晶", "price": 1400},
+            ],
+            my_hero_id="gyrocopter",
+            ally_hero_ids=["gyrocopter", "shredder", "lina", "crystal_maiden"],
+            difficulty="clown",
+            current_gold=3500,
+            act=1,
+            lives_left=2,
+        )
+        ev_lto3 = self.engine.evaluate_shop(
+            shop_items=[
+                {"kind": "extra_item", "id": "pipe-of-insight", "name": "洞察烟斗", "price": 2900},
+            ],
+            my_hero_id="gyrocopter",
+            ally_hero_ids=["gyrocopter", "shredder", "lina", "crystal_maiden"],
+            difficulty="clown",
+            current_gold=3500,
+            act=3,
+            lives_left=2,
+        )
+        self.assertLess(ev_lto1["items"][0]["score"], ev_lto3["items"][0]["score"] - 12.0, "一幕常规特惠应显著低于三幕")
+        self.assertGreaterEqual(ev_lto1["items"][1]["score"], 80.0, "一幕魔晶应维持高分推荐")
+
+        # 4) 300万局数据异常神件纪念品：伐木机+巫毒杖(+25%)、斧王/军团+瑞格沃的背甲(+18%)、火枪+训练瞄准镜(97.0k)
+        ev_timber = self.engine.evaluate_choices(
+            candidates=[{"slot_label": "左卡", "kind": "souvenir", "id": "item_dark_carnival_relic_death_ward", "name": "巫毒杖"}],
+            my_hero_id="shredder",
+            ally_hero_ids=["shredder", "largo", "legion_commander", "muerta"],
+            difficulty="jester",
+        )
+        self.assertGreaterEqual(ev_timber["choices"][0]["score"], 82.0)
+        self.assertTrue(any("+25%" in r for r in ev_timber["choices"][0]["reasons"]))
+
+        ev_axe = self.engine.evaluate_choices(
+            candidates=[{"slot_label": "左卡", "kind": "souvenir", "id": "item_dark_carnival_relic_bristleback", "name": "瑞格沃的背甲"}],
+            my_hero_id="axe",
+            ally_hero_ids=["axe", "largo", "shredder", "muerta"],
+            difficulty="jester",
+        )
+        self.assertGreaterEqual(ev_axe["choices"][0]["score"], 82.0)
+        self.assertTrue(any("+18%" in r for r in ev_axe["choices"][0]["reasons"]))
+
+        ev_sniper = self.engine.evaluate_choices(
+            candidates=[{"slot_label": "左卡", "kind": "souvenir", "id": "item_dark_carnival_relic_training_scope", "name": "训练瞄准镜"}],
+            my_hero_id="sniper",
+            ally_hero_ids=["sniper", "largo", "legion_commander", "shredder"],
+            difficulty="jester",
+        )
+        self.assertGreaterEqual(ev_sniper["choices"][0]["score"], 90.0)
+        self.assertTrue(any("97.0k" in r for r in ev_sniper["choices"][0]["reasons"]))
+
+        # 5) 防货架污染：手头已有多个未成型散件时，新开第 3+ 个无关大件散件应触发防污染降权；补齐手头半成品则触发「锁池×4」加分
+        ev_clean = self.engine.evaluate_shop(
+            shop_items=[{"kind": "material", "id": "mithril-hammer", "name": "秘银锤"}],
+            my_hero_id="gyrocopter",
+            ally_hero_ids=["gyrocopter"],
+            difficulty="buffoon",
+            current_gold=2600,
+            act=2,
+            owned_materials=[],
+        )
+        ev_flood = self.engine.evaluate_shop(
+            shop_items=[{"kind": "material", "id": "mithril-hammer", "name": "秘银锤"}],
+            my_hero_id="gyrocopter",
+            ally_hero_ids=["gyrocopter"],
+            difficulty="buffoon",
+            current_gold=2600,
+            act=2,
+            owned_materials=["band-of-elvenskin", "ring-of-health", "cloak"],
+        )
+        self.assertLess(ev_flood["items"][0]["score"], ev_clean["items"][0]["score"], "同时囤多件未成型散件时开新坑应触发防货架污染降权")
+        self.assertTrue(any("防货架污染" in r for r in ev_flood["items"][0]["reasons"]))
+
+        # 6) analyze() 返回完整 300 万局铁律手册（economy_rules / npc_take / npc_skip / stage_warnings / meta_comp）
+        an = self.engine.analyze("shredder", ["largo", "legion_commander", "shredder", "muerta"], difficulty="jester")
+        pb = an.get("playbook") or {}
+        self.assertGreaterEqual(len(pb.get("economy_rules") or []), 5)
+        self.assertGreaterEqual(len(pb.get("npc_take") or []), 4)
+        self.assertGreaterEqual(len(pb.get("npc_skip") or []), 3)
+        self.assertIn("act2", pb.get("stage_warnings") or {})
 
 
 if __name__ == "__main__":

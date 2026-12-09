@@ -159,10 +159,19 @@
               <div id="skillLevelsGrid" class="skill-levels-grid"></div>
             </section>
           </div>
+
+          <details id="playbookCard" class="card mod-card playbook-card">
+            <summary class="pb-summary">
+              <span>📊 300万局实战铁律 · 商店锁池 / NPC必拿避坑 / 70%胜率阵容</span>
+              <span class="hint-mini">点击展开速查（源自 BV1YJCiz7EKX）</span>
+            </summary>
+            <div id="playbookBody" class="pb-body"></div>
+          </details>
         </div>
 
         <!-- ① 一阶段：只看 Act 1 必拿 5 件 + 一阶段 3 首领口诀 -->
         <div class="stage-pane hidden" data-pane="act1">
+          <div id="act1DataWarn" class="stage-data-warn hidden"></div>
           <section class="card mod-card">
             <div class="card-head">
               <h3>① 一阶段优先拿</h3>
@@ -182,6 +191,7 @@
 
         <!-- ② 二阶段：只看 Act 2 成型 + 散件反推前3古董 + 二阶段 3 首领口诀 -->
         <div class="stage-pane hidden" data-pane="act2">
+          <div id="act2DataWarn" class="stage-data-warn hidden"></div>
           <section class="card mod-card">
             <div class="card-head">
               <h3>② 二阶段核心目标</h3>
@@ -210,15 +220,16 @@
 
         <!-- ③ 终局王：只看 成品古董/保命件 + 科里奥克奇 3 铁律 -->
         <div class="stage-pane hidden" data-pane="act3">
+          <div id="act3DataWarn" class="stage-data-warn hidden"></div>
           <section class="card mod-card boss-iron-card">
             <div class="card-head">
               <h3>👹 终局王 · 傀儡之王科里奥克奇</h3>
               <span id="act3BuybackBadge" class="pill pill-warn">买命留 500 金</span>
             </div>
             <div class="iron-rules">
-              <div class="iron-pill">🛡 <b>65 高护甲</b> · 物理补破甲/混伤</div>
-              <div class="iron-pill">🔦 <b>地暗停手</b> · 立刻进聚光圈</div>
-              <div class="iron-pill">📦 <b>队友被关</b> · 集火拆救人箱</div>
+              <div class="iron-pill">🛡 <b>65甲(73.5万物理血)</b> · 单体魔伤快 3 倍</div>
+              <div class="iron-pill">🎡 <b>奇迹之轮59%致死</b> · 吹风或躲圈外侧翼</div>
+              <div class="iron-pill">🔦 <b>地暗进圈</b> · 📦 队友进棺集火速拆</div>
             </div>
           </section>
 

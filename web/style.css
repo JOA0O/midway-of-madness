@@ -400,8 +400,44 @@ h2, h3 { font-size: 13px; font-weight: 800; color: #f5ecdc; }
 .sb-tip { font-size: 11px; color: var(--text-dim); line-height: 1.45; }
 .sb-tip b { color: #9be8c8; }
 
+/* 300万局数据铁律速查 & 阶段高危预警 */
+.playbook-card { margin-top: 8px; }
+.pb-summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  cursor: pointer; font-size: 12.5px; font-weight: 800; color: #f4d68c; list-style: none;
+}
+.pb-summary::-webkit-details-marker { display: none; }
+.pb-body { margin-top: 9px; display: flex; flex-direction: column; gap: 8px; }
+.pb-section-title { font-size: 11.5px; font-weight: 800; color: #d8c79e; margin-bottom: 4px; }
+.pb-rules { display: flex; flex-direction: column; gap: 5px; }
+.pb-rule {
+  display: flex; align-items: flex-start; gap: 7px; font-size: 11.5px; line-height: 1.45;
+  color: var(--text-dim); background: #0f1522; border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px;
+}
+.pb-rule .pill { flex-shrink: 0; margin-top: 1px; }
+.pb-npc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pb-npc {
+  font-size: 11px; line-height: 1.45; padding: 4px 7px; border-radius: 6px; margin-bottom: 4px;
+  background: #0f1522; border: 1px solid var(--border); color: var(--text-dim);
+}
+.pb-npc.good b { color: #8af0b9; }
+.pb-npc.warn b { color: #ff9c9c; }
+.pb-delta { font-weight: 800; color: #fae19c; }
+.pb-meta-box {
+  background: rgba(232,188,96,0.08); border: 1px solid rgba(232,188,96,0.28);
+  border-radius: 7px; padding: 7px 9px; font-size: 11.5px; line-height: 1.48;
+}
+.pb-meta-head { font-weight: 800; color: #fce3a4; margin-bottom: 3px; }
+.pb-meta-line { color: var(--text-dim); }
+.stage-data-warn {
+  margin-bottom: 8px; padding: 7px 10px; border-radius: 8px;
+  background: rgba(232,188,96,0.09); border: 1px solid rgba(232,188,96,0.30);
+  display: flex; flex-direction: column; gap: 4px;
+}
+.sdw-line { font-size: 11.5px; color: #f0dfb6; line-height: 1.42; }
+
 @media (max-width: 720px) {
-  .two-col, .iron-rules { grid-template-columns: 1fr; }
+  .two-col, .iron-rules, .pb-npc-grid { grid-template-columns: 1fr; }
   .stage-bar { grid-template-columns: repeat(5, 1fr); }
   .stage-btn { font-size: 11px; padding: 5px 2px; }
 }

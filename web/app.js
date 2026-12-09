@@ -1,13 +1,13 @@
 /* Dota 2 迷乱奇境助手 — 极简 5 阶段模块化前端 */
 
 const BOSS_SHORT_TIPS = {
-  maelrawn_construct: "散开站位 · 横移躲大控 · 拉离面向",
-  clockwork_savior: "分角度站 · 先拆幽冥守卫 · 断吸血线",
-  twin_lifestealers: "狂暴拉开 · 远离被钻队友 · 勿贴脸硬刚",
-  etherean_construct: "远离队友和冰柱防弹射 · 横移躲球",
-  rogue_replica: "侧身躲顺劈扇面 · 位移留给强化挥砍",
-  elemental_mimic: "报出被模仿技能 · 躲波浪与落点爆发",
-  coriokchi: "65高甲 · 地暗进聚光圈 · 集火拆救人箱",
+  maelrawn_construct: "死伤是双鬼2倍且金少5% · 散开横移躲双控",
+  clockwork_savior: "纯魔伤高爆(护甲无用) · 优先拆守卫断吸血",
+  twin_lifestealers: "一幕最简单+金币最高 · 物理低爆，高甲坦轻松抗",
+  etherean_construct: "通过率仅91%高魔伤 · 战前买廉价魔抗，打完丢地上防污染货池",
+  rogue_replica: "二幕最简单+奖励最好 · 躲风暴之拳与正面顺劈",
+  elemental_mimic: "高魔伤 · 报出被模仿技能，躲波浪与爆发落点",
+  coriokchi: "73.5万物理等效血/35%魔抗(魔伤快3倍) · 奇迹之轮59%致死躲侧翼/吹风",
 };
 
 const ROUTE_SHORT = { attack: "物理", spell: "法术", cooldown: "冷却", survival: "生存" };
@@ -641,6 +641,45 @@ function renderAllStages(a) {
     )
     .join("");
   highlightCurrentLevelCell();
+
+  // 300万局实战铁律速查卡
+  const pb = a.playbook || null;
+  if (pb && $("playbookBody")) {
+    const ecoHtml = (pb.economy_rules || [])
+      .map((r) => `<div class="pb-rule"><span class="pill pill-${r.tone || "gold"}">${r.tag}</span><span>${r.text}</span></div>`)
+      .join("");
+    const takeHtml = (pb.npc_take || [])
+      .map((n) => `<div class="pb-npc good"><b>${n.name}</b> <span class="pb-delta">${n.delta}</span> · ${n.note}</div>`)
+      .join("");
+    const skipHtml = (pb.npc_skip || [])
+      .map((n) => `<div class="pb-npc warn"><b>${n.name}</b> <span class="pb-delta">${n.delta}</span> · ${n.note}</div>`)
+      .join("");
+    const mc = pb.meta_comp || {};
+    const mcNotes = (mc.notes || []).map((t) => `<div class="pb-meta-line">• ${t}</div>`).join("");
+    $("playbookBody").innerHTML = `
+      <div class="pb-section-title">💰 商店控池 & 经济 5 铁律</div>
+      <div class="pb-rules">${ecoHtml}</div>
+      <div class="pb-npc-grid">
+        <div><div class="pb-section-title">🟢 NPC 必拿 Top4</div>${takeHtml}</div>
+        <div><div class="pb-section-title">🔴 NPC 避坑陷阱</div>${skipHtml}</div>
+      </div>
+      <div class="pb-meta-box">
+        <div class="pb-meta-head">🏆 ${mc.headline || ""}</div>
+        ${mcNotes}
+      </div>
+    `;
+    const sw = pb.stage_warnings || {};
+    [["act1DataWarn", sw.act1], ["act2DataWarn", sw.act2], ["act3DataWarn", sw.act3]].forEach(([elId, list]) => {
+      const box = $(elId);
+      if (!box) return;
+      if (list && list.length) {
+        box.classList.remove("hidden");
+        box.innerHTML = list.map((line) => `<div class="sdw-line">📊 ${line}</div>`).join("");
+      } else {
+        box.classList.add("hidden");
+      }
+    });
+  }
 
   // ---------- ① 一阶段 ----------
   const p1 = (a.phases || [])[0] || { items: [] };

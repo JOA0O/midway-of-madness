@@ -8,6 +8,8 @@ from .api_client import MidwayDataClient
 from .knowledge import (
     ANTIQUE_ROLE_ZH,
     BOSSES,
+    DATA_BACKED_SHOP_MUST_BUYS,
+    DATA_BACKED_SOUVENIR_OUTLIERS,
     DIFFICULTIES,
     DIFFICULTY_BY_ID,
     EXCHANGE_BRANCH_HINTS,
@@ -20,6 +22,7 @@ from .knowledge import (
     ROUTES,
     SPECIAL_BUILDS,
     TAG_ZH,
+    THREE_MILLION_PLAYBOOK,
 )
 
 TIER_BASE_SCORE = {"S": 24.0, "A": 18.0, "B": 12.0, "C": 6.0}
@@ -266,6 +269,7 @@ class MidwayAdvisorEngine:
             "skill_order_plan": skill_order_plan,
             "shop_top_picks": shop_top_picks,
             "boss_guide": boss_guide,
+            "playbook": THREE_MILLION_PLAYBOOK,
             "share_summary": share_summary,
         }
 
@@ -361,7 +365,11 @@ class MidwayAdvisorEngine:
         if role_counts["support"] == 0 and diff["tier"] >= 2 and len(squad_heroes) >= 2:
             tactical_notes.append("【续航预警】戏子难度以上神龛回血削弱，且队内无专职辅助，请尽早拿吸血或回蓝/回血纪念品。")
         if role_counts["boss"] == 0 and len(squad_heroes) >= 2:
-            tactical_notes.append("【打王预警】队内缺少高单点打王核，面对 150,000 血 / 65 护甲的科里奥克奇易拖入多轮黑暗机制，建议优先出破甲/混伤古董。")
+            tactical_notes.append("【打王预警】队内缺少高单点打王核，面对 150,000 血 / 73.5 万物理等效血量（魔抗仅 35%）的科里奥克奇易拖入多轮机制，建议优先出魔伤/破甲古董。")
+        elif len(squad_heroes) >= 2:
+            magic_boss_ids = {"muerta", "sniper", "lina", "invoker", "venomancer", "shredder", "dark_seer", "arc_warden", "void_spirit", "crystal_maiden"}
+            if not any(h["id"] in magic_boss_ids for h in squad_heroes):
+                tactical_notes.append("【300万局打王提示】科里奥克奇物理等效血量 73.5 万、魔抗仅 35%（魔伤快 3 倍），当前纯物理偏重，务必补雷锤/胸针/三叉戟等混伤装！")
 
         teammates = []
         for h in squad_heroes:
@@ -673,10 +681,37 @@ class MidwayAdvisorEngine:
         if need_armor_pierce:
             armor_pierce_bonus += 12.0
             offense_delta += 6.0
-            alerts.append("终局王 65 护甲，物理流优先补守卫之眼/弩炮/三叉戟破甲混伤")
+            alerts.append("终局王 65 护甲（物理等效 73.5 万血 / 魔抗仅 35%），物理流优先补守卫之眼/雷锤/胸针/三叉戟破甲混伤")
         elif defense_picks >= 2 and offense_picks == 0:
             offense_delta += 12.0
             alerts.append("保命已稳但输出不足，接下来全拿伤害与冷却倍率")
+
+        # 4) 300万局防货架污染检测：统计当前持有的散件同时分散在多少件「未成型」大件配方中
+        raw_owned_mats = [m for m in owned_materials if m not in aq_map and m not in EXTRA_SHOP_ITEMS]
+        partial_recipes: Set[str] = set()
+        if raw_owned_mats:
+            raw_set = set(raw_owned_mats)
+            owned_set_all = set(owned_materials)
+            for aq in data.get("antiques") or []:
+                sl = aq["slug"]
+                if sl in owned_set_all:
+                    continue
+                recs = aq.get("recipes") or []
+                if recs:
+                    ings = {i["id"] if isinstance(i, dict) else str(i) for i in (recs[0].get("ingredients") or [])}
+                    if ings & raw_set:
+                        partial_recipes.add(f"aq:{sl}")
+            for ex_id, ex in EXTRA_SHOP_ITEMS.items():
+                if ex_id in owned_set_all or not ex.get("core_tree"):
+                    continue
+                ings = set(ex.get("ingredients") or [])
+                if ings & raw_set:
+                    partial_recipes.add(f"std:{ex_id}")
+        shop_flooding_count = len(partial_recipes)
+        if shop_flooding_count >= 3:
+            alerts.append(f"⚠ 防货架污染：散件同时分散在 {shop_flooding_count} 件未成型大件中，会稀释高阶商店货池！专注先合完 1 件")
+        elif act == 1 and current_gold >= 1600 and lives_left >= 1 and buyback_danger == "safe":
+            alerts.append("📊 一幕别攒钱（首领1前花掉提战力进终王率 +12%），付费刷新留给第 3 幕末 2 店")
 
         # 生成一眼看懂的局势状态标签 & 当前第一优先级指令
         if buyback_danger == "critical":
@@ -712,6 +747,7 @@ class MidwayAdvisorEngine:
                 "offense_picks": offense_picks,
                 "defense_picks": defense_picks,
                 "buyback_danger": buyback_danger,
+                "shop_flooding_count": shop_flooding_count,
             },
             "modifiers": {
                 "survival_delta": round(survival_delta, 1),
@@ -741,6 +777,7 @@ class MidwayAdvisorEngine:
         sig_slugs = {it.get("slug") for it in (my_hero.get("signature_souvenirs") or []) if it.get("slug")}
         sb_sv_ids = set((special_build or {}).get("core_souvenirs") or [])
         sb_name = str((special_build or {}).get("name") or "")
+        outlier_map = DATA_BACKED_SOUVENIR_OUTLIERS.get(hid) or {}
         route_weights = ROUTES[active_route]["souvenir_tags"]
         sv_augs_by_id = data.get("souvenir_augments") or {}
         rc = squad_analysis["role_counts"]
@@ -765,11 +802,16 @@ class MidwayAdvisorEngine:
             is_exclusive = only_hero == hid
             is_sig = s.get("slug") in sig_slugs
 
-            if not (is_exclusive or in_main or in_flex or pool_type == "universal_flex" or s["id"] in sb_sv_ids):
+            if not (is_exclusive or in_main or in_flex or pool_type == "universal_flex" or s["id"] in sb_sv_ids or s["id"] in outlier_map):
                 continue
 
             score = 36.0
             reasons: List[str] = []
+
+            if s["id"] in outlier_map:
+                out_bonus, out_reason = outlier_map[s["id"]]
+                score += out_bonus
+                reasons.insert(0, out_reason)
 
             if s["id"] in sb_sv_ids:
                 score += 24.0
@@ -2018,6 +2060,15 @@ class MidwayAdvisorEngine:
         unowned_aqs = [a["slug"] for a in (analysis["antiques_plan"]["recommended"] or []) if a["slug"] not in owned_mat_set]
         top2_aq_slugs = set(unowned_aqs[:2])
 
+        # 300万局防货架污染与锁池引出：统计当前已有半成品散件的未成型目标大件（古董 + 常规核心）
+        active_partial_targets: Set[str] = set()
+        for aq_slug, aq_obj in aq_top.items():
+            if float(aq_obj.get("completion_pct", 0.0)) > 0:
+                active_partial_targets.add(aq_slug)
+        for std_id, st_obj in std_core_scores.items():
+            if int(st_obj.get("owned_l1", 0)) > 0:
+                active_partial_targets.add(std_id)
+
         evaluated_items: List[Dict[str, Any]] = []
         for idx, raw_item in enumerate(shop_items):
             kind = str(raw_item.get("kind") or "material")
@@ -2068,6 +2119,17 @@ class MidwayAdvisorEngine:
                     rush_tier = str(sres.get("rush_tier") or "none")
                     rush_badge = str(sres.get("rush_badge") or "")
                     item_badge = str(sres.get("item_badge") or "")
+                    # 300万局锁池引出 & 防货架污染修正：
+                    # - 补齐已有半成品的第二件散件 → 目标大件出现率 ×4（高优先！）
+                    # - 已有 >=2 件未成型大件时，再去开第 3+ 个新散件坑 → 防货架污染降权提醒
+                    if cid not in owned_mat_set and craft_targets:
+                        target_slugs = {t["slug"] for t in craft_targets}
+                        if target_slugs & active_partial_targets:
+                            score = min(99.0, round(score + 4.0, 1))
+                            reasons.insert(0, "🎯 锁池×4：凑齐双散件后目标大件出现率×4，别花钱刷/钉！")
+                        elif len(active_partial_targets) >= 2:
+                            score = max(18.0, round(score - 7.0, 1))
+                            reasons.insert(0, f"⚠ 防货架污染：手头已有 {len(active_partial_targets)} 件未成型大件，先专注合完手上的再开新坑")
 
             elif kind == "antique":
                 kind_label = "成品古董"
@@ -2114,6 +2176,11 @@ class MidwayAdvisorEngine:
                     elif ag.get("category") in ("item_support", "socket_tool"):
                         sc += 14.0
                         reasons.append("装备镶孔/强化工具，放大核心古董收益")
+                    if cid in DATA_BACKED_SHOP_MUST_BUYS:
+                        mb_bonus, mb_badge, mb_reason = DATA_BACKED_SHOP_MUST_BUYS[cid]
+                        sc += mb_bonus
+                        item_badge = mb_badge
+                        reasons.insert(0, mb_reason)
                     for t in ag.get("tags") or []:
                         if route_w.get(t, 0) > 0:
                             sc += route_w[t] * 4.5
@@ -2150,9 +2217,19 @@ class MidwayAdvisorEngine:
                         if not item_badge:
                             item_badge = "破甲必买"
                     if cid == "aghanims-shard":
-                        sc += 6.0
+                        sc += 8.0 if act == 1 else 6.0
+                        if act == 1:
+                            reasons.insert(0, "📊 300万局：一幕过 1-1 后的魔晶极赚，唯一高胜率一幕特惠！")
                         if not item_badge:
                             item_badge = "魔晶质变"
+                    elif act == 1 and cid not in sb_core_items and not (role == "defense" and surv_d >= 9.0):
+                        # 300万局数据实证：第一幕常规限时特惠（除魔晶外）为净负胜率，优先买核心散件锁池！
+                        sc -= 11.0
+                        reasons.insert(0, "📊 300万局：一幕常规限时特惠净负胜率（除魔晶），优先买散件锁池！")
+                    elif act == 3:
+                        # 300万局数据实证：第三幕限时特惠 +1.5%~+5% 胜率，有钱必看！
+                        sc += 5.5
+                        reasons.insert(0, "📊 300万局：三幕限时特惠 +1.5%~+5% 胜率，有钱必看！")
                     if cid in sb_core_items:
                         sc += 16.0
                         reasons.insert(0, f"🔥 特殊配装「{sb_name_short}」指定核心大件！")
@@ -2172,8 +2249,11 @@ class MidwayAdvisorEngine:
                     name_zh = sv["name_zh"]
                     icon_url = sv["icon_url"]
                     effect = sv["summary"]
-                    score = sv["score"]
+                    score = min(99.0, round(sv["score"] + (6.0 if sv["score"] >= 65.0 else 0.0), 1))
                     reasons = list(sv["reasons"])
+                    if sv["score"] >= 65.0:
+                        reasons.insert(0, "📊 300万局：商店刷出的优质纪念品几乎必买（≥2000金进店稀有刷出）")
+                        item_badge = "商店纪念品"
                     price_eff = "极高性价比" if score >= 80 else "高性价比"
                 elif raw_s:
                     name_zh = raw_s["name_zh"]
@@ -2230,7 +2310,7 @@ class MidwayAdvisorEngine:
                         action_tag = "⚠ 核心件（买了会破买命线）"
                         action_code = "caution_buy"
                     else:
-                        action_tag = "🔒 金币不足（记住配方）"
+                        action_tag = "📌 -20%折扣核心（可钉住）" if is_discounted else "🎯 差钱别乱钉·买散件引出×3"
                         action_code = "cant_afford"
                 elif score >= 65:
                     if can_afford and safe_after_buyback:
@@ -2319,16 +2399,19 @@ class MidwayAdvisorEngine:
                     f"当前货架已有高性价比核心件，买完还剩 {sim_gold} 金（买命安全线 {strict_buyback} 金）；"
                     f"手头还有 {free_rerolls} 次免费刷新，买完目标件后可直接白嫖下一批货。"
                 )
-            elif safe_surplus >= reroll_cost + 600 and len(recommended_buys) < 2:
+            elif act == 3 and safe_surplus >= reroll_cost + 600 and len(recommended_buys) < 2:
                 decision = "buy_first"
                 tone = "good"
-                headline = f"🟢 先买「{buy_names}」（花 {recommended_spend} 金），买完余钱充裕可考虑刷 1 次"
-                detail = f"买完核心件后余额 {sim_gold} 金，扣除买命安全线 {strict_buyback} 金仍有 {safe_surplus} 金可支配，不急着硬刷。"
+                headline = f"🟢 先买「{buy_names}」（花 {recommended_spend} 金），三幕余钱充裕可刷 1 次"
+                detail = f"买完核心件后余额 {sim_gold} 金，扣除买命安全线 {strict_buyback} 金仍有 {safe_surplus} 金；终局末 2 店货池最好，适合花掉攒下的便宜刷新。"
             else:
                 decision = "buy_first"
                 tone = "good"
-                headline = f"🟢 直接买「{buy_names}」（花 {recommended_spend} 金），本轮不用刷新！"
-                detail = f"货架已出核心散件/装备，买完后留 {sim_gold} 金（稳守 {strict_buyback} 金买命安全线），把刷新费省给下一间商店或合成卷轴。"
+                headline = f"🟢 直接买「{buy_names}」（花 {recommended_spend} 金），本轮绝不付费刷新！"
+                detail = (
+                    f"货架已出核心件，买完留 {sim_gold} 金（守买命线 {strict_buyback} 金）；"
+                    + ("📊 300万局铁律：刷新费永不重置，把便宜刷新全留给第 3 幕最后 2 店！" if act <= 2 else "本轮先收手保经济。")
+                )
         elif free_rerolls > 0:
             decision = "reroll_free"
             tone = "good"
@@ -2342,13 +2425,37 @@ class MidwayAdvisorEngine:
                 f"{diff['short_zh']}难度买命需 {buyback_gold} 金，复活归零无钱买命会触发发条诅咒（每次死扣 30% 最大生命）！"
                 "本轮直接跳过离开，留钱保命。"
             )
+        elif act == 1:
+            decision = "hold_save"
+            tone = "mid"
+            headline = f"🟠 一幕严禁付费刷新（-5~6%胜率）！留便宜刷新给第 3 幕末 2 店"
+            detail = (
+                f"📊 300万局数据：刷新费只会涨永不重置，一幕花钱刷店净掉 5–6% 胜率且后期货池更好！"
+                f"当前 {current_gold} 金建议挑低价高复用散件锁池(×3)，或直接进下关，千万别在前期浪费低价刷新。"
+            )
+        elif act == 2 and (len(active_partial_targets) > 0 or safe_surplus < reroll_cost + 2400):
+            decision = "hold_save"
+            tone = "mid"
+            headline = f"🟠 二幕少付费刷新（-2~3%胜率）！把便宜刷新留到第 3 幕爆发"
+            detail = (
+                f"📊 300万局数据：二幕付费刷店净掉 2–3% 胜率；"
+                + (
+                    f"且你手上已有 {len(active_partial_targets)} 件未成型大件散件，2–3 店大概率自动出货，不必花钱硬刷！"
+                    if active_partial_targets
+                    else "第 3 幕倒数第二关狂爆 ~5000 金，把低价刷新留到最后 2 店收益最高。"
+                )
+            )
         elif safe_surplus >= reroll_cost + 450:
             decision = "reroll_yes"
             tone = "mid"
-            headline = f"🟡 货架性价比偏低，建议花 {reroll_cost} 金刷新 1 次"
+            headline = (
+                f"🟡 三幕终局期！货架偏弱，立刻花 {reroll_cost} 金刷新追毕业装/升级器"
+                if act == 3
+                else f"🟡 余钱极充裕，可花 {reroll_cost} 金刷新 1 次"
+            )
             detail = (
                 f"当前货架最高分仅 {max((it['score'] for it in evaluated_items), default=0):.0f} 分且缺少核心合成件；"
-                f"扣除 {strict_buyback} 金买命线与 {reroll_cost} 金刷新费后，仍有 {safe_surplus - reroll_cost} 金可立刻拿下核心散件。"
+                f"扣除 {strict_buyback} 金买命线与 {reroll_cost} 金刷新费后，仍有 {safe_surplus - reroll_cost} 金可立刻拿下核心大件或强化升级器。"
             )
         else:
             decision = "hold_save"
