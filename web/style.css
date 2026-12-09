@@ -369,6 +369,37 @@ h2, h3 { font-size: 13px; font-weight: 800; color: #f5ecdc; }
 .toast-warn { background: #3b2d14; border-color: var(--gold); color: #ffe7b0; }
 .toast-error { background: #3d181c; border-color: var(--danger); color: #ffc2c2; }
 
+/* 局前特殊配装抉择（迷乱图鉴广场精选） */
+.special-builds-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 7px;
+}
+.sb-card {
+  padding: 8px 10px; border-radius: 8px; background: #101624; border: 1px solid var(--border);
+  cursor: pointer; transition: 0.14s; display: flex; flex-direction: column; gap: 5px;
+}
+.sb-card:hover { border-color: rgba(232,188,96,0.55); background: #141c2d; }
+.sb-card.active {
+  border-color: var(--gold);
+  background: linear-gradient(135deg, rgba(232,188,96,0.16), #121826 70%);
+  box-shadow: 0 0 0 1px rgba(232,188,96,0.35);
+}
+.sb-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.sb-title { font-size: 12.5px; font-weight: 800; color: #fae7bd; }
+.sb-badges { display: flex; align-items: center; gap: 5px; }
+.sb-src { font-size: 10px; color: var(--text-muted); }
+.sb-row { display: flex; align-items: flex-start; gap: 6px; font-size: 11px; }
+.sb-lbl { color: var(--text-muted); flex-shrink: 0; font-weight: 700; padding-top: 2px; }
+.sb-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.sb-chip {
+  display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 5px;
+  font-size: 10.5px; font-weight: 700;
+}
+.sb-chip img { width: 14px; height: 14px; border-radius: 3px; object-fit: cover; }
+.sb-sv { background: rgba(168,117,248,0.16); border: 1px solid rgba(168,117,248,0.38); color: #ebd9ff; }
+.sb-item { background: rgba(232,188,96,0.12); border: 1px solid rgba(232,188,96,0.30); color: #f6e4b8; }
+.sb-tip { font-size: 11px; color: var(--text-dim); line-height: 1.45; }
+.sb-tip b { color: #9be8c8; }
+
 @media (max-width: 720px) {
   .two-col, .iron-rules { grid-template-columns: 1fr; }
   .stage-bar { grid-template-columns: repeat(5, 1fr); }

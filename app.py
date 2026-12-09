@@ -120,6 +120,7 @@ def create_app(
                 lives_left=int(cur_ctx.get("lives_left", 2)),
                 hp_pct=int(cur_ctx.get("hp_pct") or 100),
                 max_antiques=4,
+                special_build_id=str(cur_ctx.get("special_build_id") or ""),
             )
             state["left_antique_panel"] = panel_data
             if left_hud is not None and left_hud.enabled:
@@ -221,6 +222,7 @@ def create_app(
             cur_ctx["my_hero_id"] = parsed["hero_id"]
             if prev_hero and prev_hero != parsed["hero_id"]:
                 state["visual_owned_materials"] = []
+                cur_ctx["special_build_id"] = ""
         if parsed["gold"] is not None:
             cur_ctx["current_gold"] = parsed["gold"]
 
@@ -424,6 +426,7 @@ def create_app(
                     current_gold=int(ctx.get("current_gold") or cur_ctx.get("current_gold") or 1500),
                     lives_left=int(ctx.get("lives_left") if ctx.get("lives_left") is not None else cur_ctx.get("lives_left", 2)),
                     hp_pct=int(ctx.get("hp_pct") or cur_ctx.get("hp_pct") or 100),
+                    special_build_id=str(ctx.get("special_build_id") or cur_ctx.get("special_build_id") or ""),
                 )
                 scan_res["choice_eval"] = ev
             except Exception:
@@ -455,6 +458,7 @@ def create_app(
                     owned_augments=ctx.get("owned_augments") or cur_ctx.get("owned_augments") or [],
                     lives_left=int(ctx.get("lives_left") if ctx.get("lives_left") is not None else cur_ctx.get("lives_left", 2)),
                     hp_pct=int(ctx.get("hp_pct") or cur_ctx.get("hp_pct") or 100),
+                    special_build_id=str(ctx.get("special_build_id") or cur_ctx.get("special_build_id") or ""),
                 )
                 scan_res["shop_eval"] = sev
             except Exception:
@@ -612,6 +616,9 @@ def create_app(
             current_gold = int(body.get("current_gold", prev_ctx.get("current_gold", 1500)))
             lives_left = int(body.get("lives_left", prev_ctx.get("lives_left", 2)))
             hp_pct = int(body.get("hp_pct", prev_ctx.get("hp_pct", 100)))
+            special_build_id = str(body.get("special_build_id") if "special_build_id" in body else (prev_ctx.get("special_build_id") or ""))
+            if prev_ctx.get("my_hero_id") and prev_ctx.get("my_hero_id") != my_hero_id and "special_build_id" not in body:
+                special_build_id = ""
 
             state["current_context"] = {
                 **prev_ctx,
@@ -628,6 +635,7 @@ def create_app(
                 "current_gold": current_gold,
                 "lives_left": lives_left,
                 "hp_pct": hp_pct,
+                "special_build_id": special_build_id,
             }
 
             result = engine.analyze(
@@ -644,6 +652,7 @@ def create_app(
                 current_gold=current_gold,
                 lives_left=lives_left,
                 hp_pct=hp_pct,
+                special_build_id=special_build_id,
             )
             state["last_share_summary"] = result.get("share_summary", "")
             state["last_analysis"] = result
@@ -698,6 +707,7 @@ def create_app(
                 owned_augments=owned_augments,
                 lives_left=lives_left,
                 hp_pct=hp_pct,
+                special_build_id=str(body.get("special_build_id") or cur_ctx.get("special_build_id") or ""),
             )
             return jsonify({"ok": True, "shop": res})
         except Exception as e:
@@ -736,6 +746,7 @@ def create_app(
                 current_gold=current_gold,
                 lives_left=lives_left,
                 hp_pct=hp_pct,
+                special_build_id=str(body.get("special_build_id") or cur_ctx.get("special_build_id") or ""),
             )
             return jsonify({"ok": True, "evaluation": res})
         except Exception as e:
@@ -1046,6 +1057,7 @@ def main() -> None:
                     current_gold=int(cur_ctx.get("current_gold") or 1500),
                     lives_left=int(cur_ctx.get("lives_left", 2)),
                     hp_pct=int(cur_ctx.get("hp_pct") or 100),
+                    special_build_id=str(cur_ctx.get("special_build_id") or ""),
                 )
             shop_items = res.get("shop_items") or []
             if shop_items:
@@ -1068,6 +1080,7 @@ def main() -> None:
                     owned_augments=cur_ctx.get("owned_augments") or [],
                     lives_left=int(cur_ctx.get("lives_left", 2)),
                     hp_pct=int(cur_ctx.get("hp_pct") or 100),
+                    special_build_id=str(cur_ctx.get("special_build_id") or ""),
                 )
             # 立刻刷新左侧常驻「最适配古董」面板（带最新装备栏拥有状态）
             if state.get("sync_left_antique_hud"):

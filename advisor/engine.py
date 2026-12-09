@@ -18,6 +18,7 @@ from .knowledge import (
     PATH_TO_ROUTE,
     ROLE_META,
     ROUTES,
+    SPECIAL_BUILDS,
     TAG_ZH,
 )
 
@@ -45,6 +46,41 @@ class MidwayAdvisorEngine:
     def __init__(self, client: MidwayDataClient) -> None:
         self.client = client
 
+    @staticmethod
+    def _resolve_special_builds(
+        my_hero_id: str,
+        special_build_id: str,
+        data: Dict[str, Any],
+    ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+        """解析当前英雄的迷乱图鉴特殊配装选项与已锁定的特殊配装。"""
+        raw_list = SPECIAL_BUILDS.get(my_hero_id) or []
+        sv_map = {s["id"]: s for s in (data.get("souvenirs") or [])}
+        aq_map = {a["slug"]: a for a in (data.get("antiques") or [])}
+        selected: Optional[Dict[str, Any]] = None
+        enriched: List[Dict[str, Any]] = []
+        for b in raw_list:
+            sv_chips = []
+            for sid in b.get("core_souvenirs") or []:
+                sv = sv_map.get(sid)
+                if sv:
+                    sv_chips.append({"id": sid, "name_zh": sv["name_zh"], "icon_url": sv.get("icon_url", "")})
+            aq_chips = []
+            for asl in b.get("core_antiques") or []:
+                aq = aq_map.get(asl)
+                if aq:
+                    aq_chips.append({"slug": asl, "name_zh": aq["name_zh"], "icon_url": aq.get("icon_url", "")})
+            item = {
+                **b,
+                "souvenir_chips": sv_chips,
+                "antique_chips": aq_chips,
+                "route_zh": ROUTES.get(b.get("route", "attack"), {}).get("name_zh", ""),
+                "selected": bool(special_build_id and b["id"] == special_build_id),
+            }
+            if item["selected"]:
+                selected = item
+            enriched.append(item)
+        return selected, enriched
+
     # ------------------------------------------------------------------
     # 主入口：全维度开局与局内构筑分析
     # ------------------------------------------------------------------
@@ -63,6 +99,7 @@ class MidwayAdvisorEngine:
         current_gold: int = 1500,
         lives_left: int = 2,
         hp_pct: int = 100,
+        special_build_id: str = "",
     ) -> Dict[str, Any]:
         data = self.client.get_data()
         heroes_map = data["heroes"]
@@ -71,6 +108,10 @@ class MidwayAdvisorEngine:
 
         diff = DIFFICULTY_BY_ID.get(difficulty, DIFFICULTIES[0])
         my_hero = heroes_map[my_hero_id]
+        selected_special, special_options = self._resolve_special_builds(my_hero_id, str(special_build_id or ""), data)
+        eff_req_route = route
+        if selected_special and (not route or route == "auto"):
+            eff_req_route = str(selected_special.get("route") or "auto")
 
         # 规范化 4 人小队（自己必在队内、去重、最多 4 人）
         squad_ids = [my_hero_id] + [h for h in ally_hero_ids if h != my_hero_id and h in heroes_map]
@@ -89,12 +130,12 @@ class MidwayAdvisorEngine:
         # 1. 4 人小队 PvE 职能诊断
         squad_analysis = self._analyze_squad(my_hero, squad_heroes, diff, data.get("squads") or [])
 
-        # 2. 流派路线渐进收束（从第 1 件饰品/纪念品/强化开始逐步锁定方向）
+        # 2. 流派路线渐进收束（从第 1 件饰品/纪念品/强化开始逐步锁定方向；锁定特殊配装时沿用其核心流派）
         route_info = self._pick_route(
             my_hero=my_hero,
             squad_analysis=squad_analysis,
             diff=diff,
-            requested_route=route,
+            requested_route=eff_req_route,
             owned_souvenirs=owned_sv_list,
             owned_materials=owned_mat_list,
             owned_augments=owned_aug_list,
@@ -120,7 +161,7 @@ class MidwayAdvisorEngine:
             data=data,
         )
 
-        # 3. 核心纪念品评分排序（融合流派收束度 + 局势反向调权）
+        # 3. 核心纪念品评分排序（融合特殊配装 + 流派收束度 + 局势反向调权）
         scored_souvenirs = self._score_souvenirs(
             my_hero=my_hero,
             active_route=active_route,
@@ -130,9 +171,10 @@ class MidwayAdvisorEngine:
             data=data,
             convergence=convergence,
             situation=situation,
+            special_build=selected_special,
         )
 
-        # 4. 古董合成路线与散件追踪（融合局势保命/破甲调权）
+        # 4. 古董合成路线与散件追踪（融合特殊配装 + 局势保命/破甲调权）
         antiques_plan = self._build_antiques_plan(
             my_hero=my_hero,
             active_route=active_route,
@@ -141,6 +183,7 @@ class MidwayAdvisorEngine:
             owned_materials=owned_mat_set,
             data=data,
             situation=situation,
+            special_build=selected_special,
         )
 
         # 5. 技能/邪异/塔罗强化词条优先级
@@ -208,6 +251,11 @@ class MidwayAdvisorEngine:
             "squad": [self._compact_hero(h) for h in squad_heroes],
             "squad_analysis": squad_analysis,
             "routes": route_info,
+            "special_builds": {
+                "selected_id": selected_special["id"] if selected_special else "",
+                "selected": selected_special,
+                "options": special_options,
+            },
             "convergence": convergence,
             "situation": situation,
             "core_souvenirs": scored_souvenirs[:10],
@@ -687,9 +735,12 @@ class MidwayAdvisorEngine:
         data: Dict[str, Any],
         convergence: Optional[Dict[str, Any]] = None,
         situation: Optional[Dict[str, Any]] = None,
+        special_build: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         hid = my_hero["id"]
         sig_slugs = {it.get("slug") for it in (my_hero.get("signature_souvenirs") or []) if it.get("slug")}
+        sb_sv_ids = set((special_build or {}).get("core_souvenirs") or [])
+        sb_name = str((special_build or {}).get("name") or "")
         route_weights = ROUTES[active_route]["souvenir_tags"]
         sv_augs_by_id = data.get("souvenir_augments") or {}
         rc = squad_analysis["role_counts"]
@@ -714,11 +765,15 @@ class MidwayAdvisorEngine:
             is_exclusive = only_hero == hid
             is_sig = s.get("slug") in sig_slugs
 
-            if not (is_exclusive or in_main or in_flex or pool_type == "universal_flex"):
+            if not (is_exclusive or in_main or in_flex or pool_type == "universal_flex" or s["id"] in sb_sv_ids):
                 continue
 
             score = 36.0
             reasons: List[str] = []
+
+            if s["id"] in sb_sv_ids:
+                score += 24.0
+                reasons.insert(0, f"🔥 特殊配装「{sb_name[:10]}」核心纪念品")
 
             if is_exclusive:
                 score += 28.0 if lock_ratio < 0.3 else 25.0
@@ -832,6 +887,7 @@ class MidwayAdvisorEngine:
         owned_materials: Set[str],
         data: Dict[str, Any],
         situation: Optional[Dict[str, Any]] = None,
+        special_build: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         hid = my_hero["id"]
         materials_map = data.get("materials") or {}
@@ -840,11 +896,14 @@ class MidwayAdvisorEngine:
         mods = (situation or {}).get("modifiers") or {}
         surv_delta = float(mods.get("survival_delta", 0.0))
         ap_bonus = float(mods.get("armor_pierce_bonus", 0.0))
+        sb_aq_slugs = list((special_build or {}).get("core_antiques") or [])
+        sb_aq_set = set(sb_aq_slugs)
+        sb_name = str((special_build or {}).get("name") or "")
 
         scored: List[Dict[str, Any]] = []
         for aq in data.get("antiques") or []:
             hero_pools = aq.get("hero_pools") or []
-            in_pool = (not hero_pools) or (hid in hero_pools)
+            in_pool = (not hero_pools) or (hid in hero_pools) or (aq["slug"] in sb_aq_set)
             if not in_pool:
                 continue
 
@@ -852,6 +911,11 @@ class MidwayAdvisorEngine:
             role = aq.get("role", "hybrid")
             score = 34.0 + TIER_BASE_SCORE.get(tier, 12.0) + role_weights.get(role, 0.8) * 11.0
             reasons: List[str] = [f"图鉴 {tier} 级 · {ANTIQUE_ROLE_ZH.get(role, role)}"]
+
+            if aq["slug"] in sb_aq_set:
+                rank_idx = sb_aq_slugs.index(aq["slug"])
+                score += max(14.0, 24.0 - rank_idx * 3.0)
+                reasons.insert(0, f"🔥 特殊配装「{sb_name[:10]}」核心古董")
 
             if role in ("defense", "mobility", "support") and (diff["tier"] >= 4 or surv_delta >= 9.0):
                 add_s = max(6.0, surv_delta * 0.75)
@@ -1813,8 +1877,9 @@ class MidwayAdvisorEngine:
         owned_augments: Optional[List[str]] = None,
         lives_left: int = 2,
         hp_pct: int = 100,
+        special_build_id: str = "",
     ) -> Dict[str, Any]:
-        """评估当前商店货架每一件商品的性价比，并结合流派收束与实时局势给出「买哪些 + 是否刷店」明确结论。"""
+        """评估当前商店货架每一件商品的性价比，并结合流派收束、特殊配装与实时局势给出「买哪些 + 是否刷店」明确结论。"""
         data = self.client.get_data()
         heroes_map = data["heroes"]
         if my_hero_id not in heroes_map:
@@ -1832,7 +1897,11 @@ class MidwayAdvisorEngine:
             current_gold=current_gold,
             lives_left=lives_left,
             hp_pct=hp_pct,
+            special_build_id=special_build_id,
         )
+        selected_special = (analysis.get("special_builds") or {}).get("selected")
+        sb_core_items = set((selected_special or {}).get("core_items") or [])
+        sb_name_short = str((selected_special or {}).get("name") or "")[:10]
         my_hero = heroes_map[my_hero_id]
         active_route = analysis["routes"]["selected"]
         convergence = analysis["convergence"]
@@ -1859,7 +1928,7 @@ class MidwayAdvisorEngine:
         aug_map = {a["id"]: a for a in data.get("augments") or []}
         sv_scored_map = {s["id"]: s for s in self._score_souvenirs(
             my_hero, active_route, diff, analysis["squad_analysis"], owned_sv_set, data,
-            convergence=convergence, situation=situation,
+            convergence=convergence, situation=situation, special_build=selected_special,
         )}
         sv_raw_map = {s["id"]: s for s in data.get("souvenirs") or []}
 
@@ -1884,6 +1953,9 @@ class MidwayAdvisorEngine:
             if ap_b_all > 0 and ex_id in ("assault-cuirass", "mjollnir", "monkey-king-bar", "bloodthorn", "revenants-brooch"):
                 sc_std += min(14.0, ap_b_all * 0.9)
                 s_tag = "破65甲"
+            if ex_id in sb_core_items:
+                sc_std += 16.0
+                s_tag = "套路核心"
             sc_std = min(98.0, max(38.0, round(sc_std, 1)))
             g_std, _ = _score_to_grade(sc_std)
             owned_l1_cnt = sum(1 for ing in (ex.get("ingredients") or []) if ing in owned_mat_set)
@@ -2081,6 +2153,10 @@ class MidwayAdvisorEngine:
                         sc += 6.0
                         if not item_badge:
                             item_badge = "魔晶质变"
+                    if cid in sb_core_items:
+                        sc += 16.0
+                        reasons.insert(0, f"🔥 特殊配装「{sb_name_short}」指定核心大件！")
+                        item_badge = "套路必买"
                     score = min(97.0, max(28.0, round(sc, 1)))
                     price_eff = "极高性价比" if score >= 82 else ("高性价比" if score >= 68 else "性价比一般")
                     if not item_badge and score >= 80:
@@ -2292,6 +2368,7 @@ class MidwayAdvisorEngine:
             active_route=active_route,
             situation=situation,
             max_trees=4,
+            special_build=selected_special,
         )
 
         return {
@@ -2334,6 +2411,7 @@ class MidwayAdvisorEngine:
         active_route: str = "attack",
         situation: Optional[Dict[str, Any]] = None,
         max_trees: int = 4,
+        special_build: Optional[Dict[str, Any]] = None,
     ) -> Tuple[List[Dict[str, Any]], str]:
         """生成当前英雄最核心装备（古董 + 常规核心大件）的多级合成树，标出局势/攻略理由与冲古董节点。"""
         mods = (situation or {}).get("modifiers") or {}
@@ -2342,6 +2420,8 @@ class MidwayAdvisorEngine:
         off_d = float(mods.get("offense_delta", 0.0))
         sit_tone = str((situation or {}).get("tone") or "good")
         role_weights = ROUTES.get(active_route, ROUTES["attack"])["antique_roles"]
+        sb_core_items = set((special_build or {}).get("core_items") or [])
+        sb_name = str((special_build or {}).get("name") or "")
 
         def _node_status(nid: str) -> str:
             if nid in recommended_ids:
@@ -2482,6 +2562,9 @@ class MidwayAdvisorEngine:
             if ap_b > 0 and ex_id in ("assault-cuirass", "mjollnir", "monkey-king-bar", "bloodthorn", "revenants-brooch"):
                 sc += min(14.0, ap_b * 0.9)
                 strat_tag = "破65甲"
+            if ex_id in sb_core_items:
+                sc += 18.0
+                strat_tag = "套路核心"
             sc = min(98.0, max(38.0, round(sc, 1)))
             grade, _ = _score_to_grade(sc)
 
@@ -2547,6 +2630,8 @@ class MidwayAdvisorEngine:
             strat_line = f"65甲破甲局：主冲「{aq_names}」+「{std_name}」"
         elif any(t["completion_pct"] > 0 for t in top_aqs):
             strat_line = f"冲古董成型：优先补「{top_aqs[0]['name_zh']}」缺口"
+        elif sb_name:
+            strat_line = f"套路「{sb_name[:8]}」：冲「{aq_names}」"
         else:
             strat_line = f"攻略主冲古董：{aq_names}" + (f" · 常规:{std_name}" if std_name else "")
 
@@ -2566,8 +2651,9 @@ class MidwayAdvisorEngine:
         lives_left: int = 2,
         hp_pct: int = 100,
         max_antiques: int = 4,
+        special_build_id: str = "",
     ) -> Dict[str, Any]:
-        """生成屏幕左侧常驻「最适配古董」面板数据（结合当前英雄、实时局势与已检测装备栏进度）。"""
+        """生成屏幕左侧常驻「最适配古董」面板数据（结合当前英雄、已锁定特殊配装、实时局势与已检测装备栏进度）。"""
         data = self.client.get_data()
         heroes_map = data["heroes"]
         if my_hero_id not in heroes_map:
@@ -2585,10 +2671,16 @@ class MidwayAdvisorEngine:
             current_gold=current_gold,
             lives_left=lives_left,
             hp_pct=hp_pct,
+            special_build_id=special_build_id,
         )
         my_hero = heroes_map[my_hero_id]
         active_route = analysis["routes"]["selected"]
-        route_short = (ROUTES.get(active_route, {}).get("name_zh") or "").split("/")[0].strip()
+        selected_sb = (analysis.get("special_builds") or {}).get("selected")
+        route_short = (
+            selected_sb["tag"]
+            if selected_sb and selected_sb.get("tag")
+            else (ROUTES.get(active_route, {}).get("name_zh") or "").split("/")[0].strip()
+        )
         owned_set = set(owned_materials or [])
         mat_map = data.get("materials") or {}
         aq_raw_map = {a["slug"]: a for a in data.get("antiques") or []}
@@ -2718,6 +2810,7 @@ class MidwayAdvisorEngine:
         current_gold: int = 1500,
         lives_left: int = 2,
         hp_pct: int = 100,
+        special_build_id: str = "",
     ) -> Dict[str, Any]:
         data = self.client.get_data()
         heroes_map = data["heroes"]
@@ -2736,7 +2829,11 @@ class MidwayAdvisorEngine:
             current_gold=current_gold,
             lives_left=lives_left,
             hp_pct=hp_pct,
+            special_build_id=special_build_id,
         )
+        selected_special = (analysis.get("special_builds") or {}).get("selected")
+        sb_aug_kws = list((selected_special or {}).get("key_augments") or [])
+        sb_name_short = str((selected_special or {}).get("name") or "")[:10]
         my_hero = heroes_map[my_hero_id]
         active_route = analysis["routes"]["selected"]
         convergence = analysis["convergence"]
@@ -2749,7 +2846,7 @@ class MidwayAdvisorEngine:
         # 建立快速索引
         sv_scored_map = {s["id"]: s for s in self._score_souvenirs(
             my_hero, active_route, diff, analysis["squad_analysis"], owned_sv_set, data,
-            convergence=convergence, situation=situation,
+            convergence=convergence, situation=situation, special_build=selected_special,
         )}
         sv_raw_map = {s["id"]: s for s in data.get("souvenirs") or []}
         sa_map = data.get("souvenir_augments") or {}
@@ -2872,6 +2969,9 @@ class MidwayAdvisorEngine:
                     if "额外技能等级" in ag["name"] or "冷却" in ag["name"]:
                         sc += 9.0
                         reasons.append("核心冷却/等级质变倍率")
+                    if sb_aug_kws and any(kw in ag["name"] or kw in ag.get("description", "") for kw in sb_aug_kws):
+                        sc += 15.0
+                        reasons.insert(0, f"🔥 契合特殊配装「{sb_name_short}」关键强化")
                     for t in ag.get("tags") or []:
                         if route_w.get(t, 0) > 0:
                             sc += route_w[t] * 4.5

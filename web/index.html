@@ -121,12 +121,20 @@
           <button class="stage-btn" data-stage="live">🛒 商店/选卡</button>
         </nav>
 
-        <!-- ⓪ 开局前：只看 阵容速检 + 交易所前6步 + 技能加点 -->
+        <!-- ⓪ 开局前：阵容速检 + 局前特殊配装抉择 + 交易所前6步 + 技能加点 -->
         <div class="stage-pane" data-pane="pregame">
           <div class="mod-row-head">
             <div id="roleChips" class="role-chips"></div>
             <span id="squadGradeBadge" class="grade-chip">S</span>
           </div>
+
+          <section id="specialBuildsCard" class="card mod-card hidden">
+            <div class="card-head">
+              <h3>🔥 局前特殊配装抉择 <span class="hint-mini">源自迷乱图鉴广场 · 点击锁定同步全套推荐</span></h3>
+              <button id="btnClearSpecialBuild" class="btn btn-xs btn-ghost hidden">恢复常规推荐</button>
+            </div>
+            <div id="specialBuildsGrid" class="special-builds-grid"></div>
+          </section>
 
           <div class="two-col">
             <section class="card mod-card">

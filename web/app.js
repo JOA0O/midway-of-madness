@@ -25,6 +25,7 @@ const state = {
   myHeroId: null,
   difficulty: "clown",
   route: "auto",
+  specialBuildId: "",
   ownedMaterials: new Set(),
   ownedSouvenirs: new Set(),
   ownedAugments: new Set(),
@@ -365,6 +366,7 @@ function currentContextPayload() {
     ally_hero_ids: allyIds,
     difficulty: state.difficulty,
     route: state.route,
+    special_build_id: state.specialBuildId || "",
     owned_materials: Array.from(state.ownedMaterials),
     owned_souvenirs: Array.from(state.ownedSouvenirs),
     owned_augments: Array.from(state.ownedAugments),
@@ -544,6 +546,54 @@ function renderAllStages(a) {
   $("roleChips").innerHTML = (a.squad_analysis.role_bars || [])
     .map((b) => `<span class="role-chip ${b.ok ? "" : "miss"}">${b.label} ${b.ok ? "✓" : "缺"}</span>`)
     .join("");
+
+  // 局前特殊配装抉择（迷乱图鉴精选）
+  const sbInfo = a.special_builds || {};
+  const sbOpts = sbInfo.options || [];
+  state.specialBuildId = sbInfo.selected_id || "";
+  const sbCard = $("specialBuildsCard");
+  if (sbOpts.length) {
+    sbCard.classList.remove("hidden");
+    $("btnClearSpecialBuild").classList.toggle("hidden", !state.specialBuildId);
+    $("specialBuildsGrid").innerHTML = sbOpts
+      .map((sb) => {
+        const svHtml = (sb.souvenir_chips || [])
+          .slice(0, 3)
+          .map((s) => `<span class="sb-chip sb-sv">${s.icon_url ? `<img src="${s.icon_url}" alt="" />` : ""}${s.name_zh}</span>`)
+          .join("");
+        const itHtml = (sb.display_items || [])
+          .slice(0, 5)
+          .map((nm) => `<span class="sb-chip sb-item">${nm}</span>`)
+          .join("");
+        const augStr = (sb.key_augments || []).slice(0, 3).join(" / ");
+        return `
+        <div class="sb-card ${sb.selected ? "active" : ""}" data-sb-id="${sb.id}">
+          <div class="sb-head">
+            <div class="sb-title">${sb.selected ? "★ " : ""}${sb.name}</div>
+            <div class="sb-badges">
+              <span class="pill ${sb.selected ? "pill-gold" : "pill-muted"}">${sb.tag}</span>
+              <span class="sb-src">${sb.source}</span>
+            </div>
+          </div>
+          ${svHtml ? `<div class="sb-row"><span class="sb-lbl">必锁纪念品</span><div class="sb-chips">${svHtml}</div></div>` : ""}
+          ${itHtml ? `<div class="sb-row"><span class="sb-lbl">核心目标装</span><div class="sb-chips">${itHtml}</div></div>` : ""}
+          <div class="sb-tip">${augStr ? `<b>关键强化：${augStr}</b> · ` : ""}${sb.decision_tip}</div>
+        </div>`;
+      })
+      .join("");
+    $("specialBuildsGrid").querySelectorAll(".sb-card").forEach((el) => {
+      el.onclick = () => {
+        const bid = el.dataset.sbId || "";
+        const nextId = state.specialBuildId === bid ? "" : bid;
+        state.specialBuildId = nextId;
+        if (nextId) state.route = "auto";
+        runAnalysis();
+        showToast(nextId ? "已锁定特殊配装！商店星标、左侧古董与右侧合成树已同步切换" : "已恢复常规自动推荐", nextId ? "success" : "info");
+      };
+    });
+  } else {
+    sbCard.classList.add("hidden");
+  }
 
   const ex = a.exchange_plan || {};
   $("cogBudgetInput").value = String(ex.cog_budget ?? state.cogBudget);
@@ -937,6 +987,7 @@ function bindEvents() {
   $("btnClearRoster").onclick = () => {
     state.squad = [null, null, null, null];
     state.myHeroId = null;
+    state.specialBuildId = "";
     state.ownedMaterials.clear();
     state.ownedSouvenirs.clear();
     state.ownedAugments.clear();
@@ -970,6 +1021,13 @@ function bindEvents() {
       { slot_label: "货位3", kind: "antique", id: "enchanted-quiver", name: "魔力箭袋" },
       { slot_label: "货位4", kind: "material", id: "aether-lens", name: "以太透镜" },
     ]);
+  };
+
+  $("btnClearSpecialBuild").onclick = () => {
+    state.specialBuildId = "";
+    state.route = "auto";
+    runAnalysis();
+    showToast("已恢复常规自动推荐", "info");
   };
 
   // 齿轮预算

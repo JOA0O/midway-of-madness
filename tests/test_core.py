@@ -863,6 +863,66 @@ class TestMidwayAdvisor(unittest.TestCase):
         self.assertFalse(exited2.is_set(), "未启动过 Dota 2 时绝不能误关闭助手")
         w2.stop()
 
+    def test_19_special_builds_pregame_and_recommendation_sync(self) -> None:
+        """验证迷乱图鉴特殊配装库接入开局前抉择，并联动提升核心纪念品、核心古董、核心大件、左侧古董面板与商店合成树推荐。"""
+        from advisor.knowledge import SPECIAL_BUILDS
+
+        # 1) 覆盖 19 位迷乱图鉴热门英雄且每条配装的纪念品 ID 均可解析到中文名
+        self.assertGreaterEqual(len(SPECIAL_BUILDS), 19)
+        sv_ids_valid = {s["id"] for s in self.data["souvenirs"]}
+        aq_slugs_valid = {a["slug"] for a in self.data["antiques"]}
+        for hid, blist in SPECIAL_BUILDS.items():
+            self.assertIn(hid, self.data["heroes"], f"未知英雄: {hid}")
+            for b in blist:
+                for sid in b.get("core_souvenirs") or []:
+                    self.assertIn(sid, sv_ids_valid, f"无效纪念品 ID: {sid} in {b['id']}")
+                for asl in b.get("core_antiques") or []:
+                    self.assertIn(asl, aq_slugs_valid, f"无效古董 slug: {asl} in {b['id']}")
+
+        # 2) 巨魔战将锁定「0CD 呼啦圈」特殊配装后：流派切冷却、法术棱镜/阿哈利姆神杖/奥约麦酒得分显著拉高
+        res_base = self.engine.analyze(
+            my_hero_id="troll_warlord",
+            ally_hero_ids=["troll_warlord", "axe", "lina", "crystal_maiden"],
+            difficulty="buffoon",
+        )
+        self.assertGreaterEqual(len(res_base["special_builds"]["options"]), 2)
+        self.assertEqual(res_base["special_builds"]["selected_id"], "")
+
+        res_sb = self.engine.analyze(
+            my_hero_id="troll_warlord",
+            ally_hero_ids=["troll_warlord", "axe", "lina", "crystal_maiden"],
+            difficulty="buffoon",
+            special_build_id="troll_0cd_axes",
+        )
+        self.assertEqual(res_sb["special_builds"]["selected_id"], "troll_0cd_axes")
+        self.assertEqual(res_sb["routes"]["selected"], "cooldown")
+        top_aq_slugs = [a["slug"] for a in res_sb["antiques_plan"]["recommended"][:3]]
+        self.assertIn("spell-prism", top_aq_slugs, f"锁定 0CD 飞斧巨魔后法术棱镜应冲进前3古董: {top_aq_slugs}")
+
+        # 3) 商店与左侧古董面板联动校验（阿哈利姆神杖应标「套路必买」，左侧古董面板显示套路标签）
+        sev = self.engine.evaluate_shop(
+            shop_items=[
+                {"slot_label": "1", "kind": "extra_item", "id": "ultimate-scepter", "name": "阿哈利姆神杖", "price": 4200},
+                {"slot_label": "2", "kind": "antique", "id": "spell-prism", "name": "法术棱镜", "price": 3200},
+            ],
+            my_hero_id="troll_warlord",
+            ally_hero_ids=["troll_warlord"],
+            difficulty="buffoon",
+            current_gold=5500,
+            act=2,
+            special_build_id="troll_0cd_axes",
+        )
+        scep = next(it for it in sev["items"] if it["id"] == "ultimate-scepter")
+        self.assertEqual(scep["item_badge"], "套路必买")
+        self.assertGreaterEqual(scep["score"], 90.0)
+
+        pdata = self.engine.build_left_antique_panel(
+            my_hero_id="troll_warlord",
+            special_build_id="troll_0cd_axes",
+        )
+        self.assertEqual(pdata["route_short"], "冷却融王")
+        self.assertIn("spell-prism", [a["slug"] for a in pdata["antiques"][:3]])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
