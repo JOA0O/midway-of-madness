@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .api_client import MidwayDataClient
+from .hero_meta import HERO_META_3M
 from .knowledge import (
     ANTIQUE_ROLE_ZH,
     BOSSES,
@@ -270,7 +271,83 @@ class MidwayAdvisorEngine:
             "shop_top_picks": shop_top_picks,
             "boss_guide": boss_guide,
             "playbook": THREE_MILLION_PLAYBOOK,
+            "hero_meta": self._enrich_hero_meta(my_hero_id, data),
             "share_summary": share_summary,
+        }
+
+    @staticmethod
+    def _enrich_hero_meta(my_hero_id: str, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """解析当前英雄的 300 万局专属数据速查（中文名、图标、胜率、双件组合、高胜率装备、专属 NPC 选/跳、最佳/最差队友）。"""
+        raw = HERO_META_3M.get(my_hero_id)
+        if not raw:
+            return None
+        sv_map = {s["id"]: s for s in (data.get("souvenirs") or [])}
+        aq_map = {a["slug"]: a for a in (data.get("antiques") or [])}
+        mat_map = data.get("materials") or {}
+        heroes_map = data.get("heroes") or {}
+
+        def _item_zh(iid: str) -> str:
+            if iid in aq_map:
+                return aq_map[iid]["name_zh"]
+            if iid in EXTRA_SHOP_ITEMS:
+                return EXTRA_SHOP_ITEMS[iid]["name_zh"]
+            if iid in mat_map:
+                return mat_map[iid]["name_zh"]
+            return iid
+
+        top_svs = []
+        for x in raw.get("top_souvenirs") or []:
+            sv = sv_map.get(x["id"]) or {}
+            top_svs.append({
+                "id": x["id"],
+                "name_zh": sv.get("name_zh") or x["id"],
+                "icon_url": sv.get("icon_url", ""),
+                "wr": x["wr"],
+                "delta": x["delta"],
+                "chase": x.get("chase", ""),
+            })
+        top_pairs = []
+        for x in raw.get("top_pairs") or []:
+            s1, s2 = sv_map.get(x["s1"]) or {}, sv_map.get(x["s2"]) or {}
+            top_pairs.append({
+                "s1_id": x["s1"],
+                "s2_id": x["s2"],
+                "s1_zh": s1.get("name_zh") or x["s1"],
+                "s2_zh": s2.get("name_zh") or x["s2"],
+                "s1_icon": s1.get("icon_url", ""),
+                "s2_icon": s2.get("icon_url", ""),
+                "wr": x["wr"],
+                "peak_dmg": x.get("peak_dmg", ""),
+            })
+        top_items = []
+        for x in raw.get("top_items") or []:
+            top_items.append({
+                "id": x["id"],
+                "name_zh": _item_zh(x["id"]),
+                "wr": x["wr"],
+                "pass_wr": x["pass_wr"],
+                "pin_delta": x.get("pin_delta", 0.0),
+            })
+        best_allies = []
+        for x in raw.get("best_allies") or []:
+            ah = heroes_map.get(x["hero_id"]) or {}
+            best_allies.append({"hero_id": x["hero_id"], "name_zh": ah.get("name_zh") or x["hero_id"], "delta": x["delta"]})
+        worst_allies = []
+        for x in raw.get("worst_allies") or []:
+            ah = heroes_map.get(x["hero_id"]) or {}
+            worst_allies.append({"hero_id": x["hero_id"], "name_zh": ah.get("name_zh") or x["hero_id"], "delta": x["delta"]})
+
+        return {
+            "hero_id": my_hero_id,
+            "win_rate": raw.get("win_rate", ""),
+            "top_souvenirs": top_svs,
+            "top_pairs": top_pairs,
+            "top_augments": raw.get("top_augments") or [],
+            "top_items": top_items,
+            "best_allies": best_allies,
+            "worst_allies": worst_allies,
+            "npc_take": raw.get("npc_take") or [],
+            "npc_skip": raw.get("npc_skip") or [],
         }
 
     @staticmethod
@@ -370,6 +447,19 @@ class MidwayAdvisorEngine:
             magic_boss_ids = {"muerta", "sniper", "lina", "invoker", "venomancer", "shredder", "dark_seer", "arc_warden", "void_spirit", "crystal_maiden"}
             if not any(h["id"] in magic_boss_ids for h in squad_heroes):
                 tactical_notes.append("【300万局打王提示】科里奥克奇物理等效血量 73.5 万、魔抗仅 35%（魔伤快 3 倍），当前纯物理偏重，务必补雷锤/胸针/三叉戟等混伤装！")
+
+        # 300万局英雄专属队友契合度提示
+        hmeta_sq = HERO_META_3M.get(my_hero["id"])
+        if hmeta_sq and len(squad_heroes) >= 2:
+            ally_by_id = {h["id"]: h["name_zh"] for h in squad_heroes if h["id"] != my_hero["id"]}
+            for ba in hmeta_sq.get("best_allies") or []:
+                if ba["hero_id"] in ally_by_id and ba["delta"] >= 5.0:
+                    tactical_notes.insert(0, f"【🤝 300万局绝配队友】{my_hero['name_zh']} 与「{ally_by_id[ba['hero_id']]}」同队胜率 +{ba['delta']:.1f}%！")
+                    break
+            for wa in hmeta_sq.get("worst_allies") or []:
+                if wa["hero_id"] in ally_by_id and wa["delta"] <= -6.0:
+                    tactical_notes.append(f"【⚠ 队友兼容提醒】{my_hero['name_zh']} 与「{ally_by_id[wa['hero_id']]}」同队数据偏低（{wa['delta']:.1f}%），注意分工补齐短板。")
+                    break
 
         teammates = []
         for h in squad_heroes:
@@ -778,6 +868,17 @@ class MidwayAdvisorEngine:
         sb_sv_ids = set((special_build or {}).get("core_souvenirs") or [])
         sb_name = str((special_build or {}).get("name") or "")
         outlier_map = DATA_BACKED_SOUVENIR_OUTLIERS.get(hid) or {}
+        hmeta = HERO_META_3M.get(hid) or {}
+        meta_top_sv = {x["id"]: (idx + 1, x) for idx, x in enumerate(hmeta.get("top_souvenirs") or [])}
+        sv_zh_lookup = {s["id"]: s["name_zh"] for s in (data.get("souvenirs") or [])}
+        # 实时双纪念品组合触发器：已持有组合中的一件时，另一件立刻飙升为 S+ 闭眼必拿！
+        pair_partner_map: Dict[str, Tuple[str, str, str]] = {}
+        for pr in hmeta.get("top_pairs") or []:
+            s1, s2 = pr["s1"], pr["s2"]
+            if s1 in owned_souvenirs and s2 not in owned_souvenirs:
+                pair_partner_map[s2] = (sv_zh_lookup.get(s1, s1), pr["wr"], pr.get("peak_dmg", ""))
+            elif s2 in owned_souvenirs and s1 not in owned_souvenirs:
+                pair_partner_map[s1] = (sv_zh_lookup.get(s2, s2), pr["wr"], pr.get("peak_dmg", ""))
         route_weights = ROUTES[active_route]["souvenir_tags"]
         sv_augs_by_id = data.get("souvenir_augments") or {}
         rc = squad_analysis["role_counts"]
@@ -802,15 +903,30 @@ class MidwayAdvisorEngine:
             is_exclusive = only_hero == hid
             is_sig = s.get("slug") in sig_slugs
 
-            if not (is_exclusive or in_main or in_flex or pool_type == "universal_flex" or s["id"] in sb_sv_ids or s["id"] in outlier_map):
+            if not (is_exclusive or in_main or in_flex or pool_type == "universal_flex" or s["id"] in sb_sv_ids or s["id"] in outlier_map or s["id"] in meta_top_sv or s["id"] in pair_partner_map):
                 continue
 
             score = 36.0
             reasons: List[str] = []
 
+            if s["id"] in pair_partner_map:
+                p_zh, p_wr, p_dmg = pair_partner_map[s["id"]]
+                score += 24.0
+                reasons.insert(0, f"🔥 300万局神级双件：配已持有「{p_zh}」胜率飙至 {p_wr}（峰伤 {p_dmg}）！")
+
+            if s["id"] in meta_top_sv:
+                m_rank, m_info = meta_top_sv[s["id"]]
+                m_delta = float(m_info.get("delta", 0.0))
+                score += min(22.0, max(7.0, 6.0 + m_delta * 0.65))
+                reasons.insert(0, f"📊 300万局开局Top{m_rank}：胜率 {m_info['wr']}（+{m_delta:.1f}%）")
+
             if s["id"] in outlier_map:
                 out_bonus, out_reason = outlier_map[s["id"]]
-                score += out_bonus
+                # 若已在 meta_top_sv 中加过分，仅补足差额避免重复叠满
+                if s["id"] not in meta_top_sv:
+                    score += out_bonus
+                else:
+                    score += max(6.0, out_bonus * 0.4)
                 reasons.insert(0, out_reason)
 
             if s["id"] in sb_sv_ids:
@@ -2060,6 +2176,10 @@ class MidwayAdvisorEngine:
         unowned_aqs = [a["slug"] for a in (analysis["antiques_plan"]["recommended"] or []) if a["slug"] not in owned_mat_set]
         top2_aq_slugs = set(unowned_aqs[:2])
 
+        # 300万局本英雄高胜率商店装与钉住(Pin)实证数据
+        hero_meta_shop = HERO_META_3M.get(my_hero_id) or {}
+        meta_shop_items: Dict[str, Dict[str, Any]] = {x["id"]: x for x in (hero_meta_shop.get("top_items") or [])}
+
         # 300万局防货架污染与锁池引出：统计当前已有半成品散件的未成型目标大件（古董 + 常规核心）
         active_partial_targets: Set[str] = set()
         for aq_slug, aq_obj in aq_top.items():
@@ -2222,8 +2342,8 @@ class MidwayAdvisorEngine:
                             reasons.insert(0, "📊 300万局：一幕过 1-1 后的魔晶极赚，唯一高胜率一幕特惠！")
                         if not item_badge:
                             item_badge = "魔晶质变"
-                    elif act == 1 and cid not in sb_core_items and not (role == "defense" and surv_d >= 9.0):
-                        # 300万局数据实证：第一幕常规限时特惠（除魔晶外）为净负胜率，优先买核心散件锁池！
+                    elif act == 1 and cid not in sb_core_items and cid not in meta_shop_items and not (role == "defense" and surv_d >= 9.0):
+                        # 300万局数据实证：第一幕常规限时特惠（除魔晶与本英雄实证高胜率神装外）为净负胜率，优先买核心散件锁池！
                         sc -= 11.0
                         reasons.insert(0, "📊 300万局：一幕常规限时特惠净负胜率（除魔晶），优先买散件锁池！")
                     elif act == 3:
@@ -2289,6 +2409,21 @@ class MidwayAdvisorEngine:
                 can_afford = current_gold >= price
                 safe_after_buyback = (current_gold - price) >= buyback_gold
             else:
+                # 300万局本英雄高胜率神装实证加成（覆盖古董/常规大件/关键半成品散件）
+                meta_it_info = meta_shop_items.get(cid) if kind in ("antique", "extra_item", "material") else None
+                if meta_it_info:
+                    try:
+                        p_wr_n = int(str(meta_it_info["wr"]).rstrip("%"))
+                        pass_wr_n = int(str(meta_it_info["pass_wr"]).rstrip("%"))
+                        wr_gap = max(0, p_wr_n - pass_wr_n)
+                    except Exception:
+                        wr_gap = 12
+                    meta_boost = min(15.0, max(5.0, wr_gap * 0.38))
+                    score = min(99.0, round(score + meta_boost, 1))
+                    reasons.insert(0, f"📊 300万局本英雄神装：买后胜率 {meta_it_info['wr']}（跳过仅 {meta_it_info['pass_wr']}）")
+                    if not item_badge and score >= 82.0:
+                        item_badge = f"神装{meta_it_info['wr']}"
+
                 # 限时折扣实惠加成：若商店实价打折（-20% 折扣等）且该件本身有用，给性价比加分！
                 if not is_discounted and std_ref_cost > 0 and 0 < price <= int(std_ref_cost * 0.86):
                     is_discounted = True
@@ -2300,8 +2435,9 @@ class MidwayAdvisorEngine:
                 grade, _ = _score_to_grade(score)
                 can_afford = current_gold >= price
                 safe_after_buyback = (current_gold - price) >= buyback_gold
+                pin_delta_val = float(meta_it_info.get("pin_delta", 0.0)) if meta_it_info else 0.0
 
-                # 购买决策标签（同时考虑性价比与买命安全线）
+                # 购买决策标签（同时考虑性价比、买命安全线与 300 万局本英雄钉住收益）
                 if score >= 80:
                     if can_afford and (safe_after_buyback or act == 1 and diff["tier"] <= 2):
                         action_tag = "🔥 必买（核心质变）"
@@ -2310,7 +2446,12 @@ class MidwayAdvisorEngine:
                         action_tag = "⚠ 核心件（买了会破买命线）"
                         action_code = "caution_buy"
                     else:
-                        action_tag = "📌 -20%折扣核心（可钉住）" if is_discounted else "🎯 差钱别乱钉·买散件引出×3"
+                        if pin_delta_val >= 4.0:
+                            action_tag = f"📌 300万局推荐钉住（+{pin_delta_val:.1f}%）"
+                        elif is_discounted:
+                            action_tag = "📌 -20%折扣核心（可钉住）"
+                        else:
+                            action_tag = "🎯 差钱别乱钉·买散件引出×3"
                         action_code = "cant_afford"
                 elif score >= 65:
                     if can_afford and safe_after_buyback:

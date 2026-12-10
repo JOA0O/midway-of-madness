@@ -595,6 +595,76 @@ function renderAllStages(a) {
     sbCard.classList.add("hidden");
   }
 
+  // 本英雄 300 万局实证专属策略卡（20 位活跃英雄全覆盖）
+  const hm = a.hero_meta || null;
+  const hmCard = $("heroMetaCard");
+  if (hm && hmCard) {
+    hmCard.classList.remove("hidden");
+    $("heroMetaWrBadge").textContent = `总体胜率 ${hm.win_rate}`;
+    const bestA = (hm.best_allies || []).map((x) => `<span class="hm-ally good">配${x.name_zh} +${x.delta.toFixed(1)}%</span>`).join("");
+    const worstA = (hm.worst_allies || []).slice(0, 2).map((x) => `<span class="hm-ally warn">避${x.name_zh} ${x.delta.toFixed(1)}%</span>`).join("");
+    $("heroMetaAllies").innerHTML = bestA + worstA;
+
+    const svRows = (hm.top_souvenirs || [])
+      .map(
+        (s, i) => `
+        <div class="hm-row">
+          <span class="hm-rank">${i + 1}</span>
+          ${s.icon_url ? `<img class="hm-ico" src="${s.icon_url}" alt="" />` : ""}
+          <b class="hm-nm">${s.name_zh}</b>
+          <span class="hm-wr">${s.wr}</span>
+          <span class="hm-delta">+${s.delta.toFixed(1)}%</span>
+          ${s.chase && s.chase !== "Any" ? `<span class="hm-chase" title="建议追该技能词条">追:${s.chase}</span>` : ""}
+        </div>`
+      )
+      .join("");
+
+    const pairRows = (hm.top_pairs || [])
+      .map(
+        (p) => `
+        <div class="hm-pair">
+          <div class="hm-pair-names">
+            ${p.s1_icon ? `<img class="hm-ico" src="${p.s1_icon}" alt="" />` : ""}<b>${p.s1_zh}</b>
+            <span class="hm-plus">+</span>
+            ${p.s2_icon ? `<img class="hm-ico" src="${p.s2_icon}" alt="" />` : ""}<b>${p.s2_zh}</b>
+          </div>
+          <div class="hm-pair-stat"><span class="hm-wr">${p.wr}</span>${p.peak_dmg ? `<span class="hm-dmg">${p.peak_dmg}</span>` : ""}</div>
+        </div>`
+      )
+      .join("");
+
+    const itemChips = (hm.top_items || [])
+      .map((it) => {
+        const pinTag = it.pin_delta >= 4.0 ? ` <em class="hm-pin">📌钉+${it.pin_delta.toFixed(1)}%</em>` : "";
+        return `<span class="hm-item-chip" title="不买胜率仅 ${it.pass_wr}"><b>${it.name_zh}</b> ${it.wr}${pinTag}</span>`;
+      })
+      .join("");
+
+    const npcTake = (hm.npc_take || []).slice(0, 5).map((t) => `<span class="hm-npc good">✓ ${t}</span>`).join("");
+    const npcSkip = (hm.npc_skip || []).slice(0, 4).map((t) => `<span class="hm-npc warn">✕ ${t}</span>`).join("");
+
+    $("heroMetaBody").innerHTML = `
+      <div class="hm-grid">
+        <div class="hm-col">
+          <div class="pb-section-title">🏆 开局最高胜率 Top5 纪念品</div>
+          <div class="hm-list">${svRows}</div>
+        </div>
+        <div class="hm-col">
+          <div class="pb-section-title">⚡ 神级双纪念品组合（已拿其一自动触发 S+ 强推）</div>
+          <div class="hm-list">${pairRows}</div>
+          <div class="pb-section-title" style="margin-top:6px;">🛒 本英雄高胜率神装</div>
+          <div class="hm-items">${itemChips}</div>
+        </div>
+      </div>
+      <div class="hm-npc-bar">
+        <div class="hm-npc-grp"><span class="hm-npc-lbl good">本英雄NPC必拿</span>${npcTake}</div>
+        <div class="hm-npc-grp"><span class="hm-npc-lbl warn">本英雄NPC避坑</span>${npcSkip}</div>
+      </div>
+    `;
+  } else if (hmCard) {
+    hmCard.classList.add("hidden");
+  }
+
   const ex = a.exchange_plan || {};
   $("cogBudgetInput").value = String(ex.cog_budget ?? state.cogBudget);
   $("exchangeStepsList").innerHTML = (ex.steps || [])

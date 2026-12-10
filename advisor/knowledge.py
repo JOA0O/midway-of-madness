@@ -521,6 +521,11 @@ EXTRA_SHOP_ITEMS: Dict[str, Dict[str, Any]] = {
     "euls-scepter": {"name_zh": "Eul的神圣法杖", "name_en": "Eul's Scepter of Divinity", "cost": 2600, "role": "cooldown", "score_base": 75.0, "ingredients": ["staff-of-wizardry", "wind-lace", "void-stone"], "tip": "移速回蓝+吹风驱散躲秒杀技能，法师保命神装"},
     "wind-waker": {"name_zh": "风之杖", "name_en": "Wind Waker", "cost": 6800, "role": "cooldown", "score_base": 84.0, "core_tree": True, "ingredients": ["euls-scepter", "mystic-staff"], "tip": "移动吹风救自己与队友，高难防团灭终极保命装"},
     "ultimate-scepter": {"name_zh": "阿哈利姆神杖", "name_en": "Aghanim's Scepter", "cost": 4200, "role": "cooldown", "score_base": 83.0, "core_tree": True, "ingredients": ["point-booster", "ogre-axe", "blade-of-alacrity", "staff-of-wizardry"], "tip": "解锁英雄终极技能形态，0CD飞斧巨魔/水上乐园船长/无限大招凯等特殊配装核心"},
+    "armlet": {"name_zh": "莫尔迪基安的臂章", "name_en": "Armlet of Mordiggian", "cost": 2500, "role": "weapon", "score_base": 78.0, "ingredients": ["helm-of-iron-will", "gloves-of-haste", "blades-of-attack"], "tip": "300万局近战神装！斧王(61%)/凯(67%)/军团(59%)/巨魔(61%)/玛西(57%)高胜率性价比之王"},
+    "parasma": {"name_zh": "帕拉斯玛（圣斧）", "name_en": "Parasma", "cost": 5975, "role": "caster", "score_base": 85.0, "core_tree": True, "ingredients": ["witch-blade", "mystic-staff"], "tip": "300万局魔伤打王毕业装！降魔抗专克科里奥克奇，琼英碧灵买后胜率高达 82%（剧毒70%/火女70%/紫猫67%）"},
+    "witch-blade": {"name_zh": "巫师之刃", "name_en": "Witch Blade", "cost": 2775, "role": "caster", "score_base": 77.0, "ingredients": ["blitz-knuckles", "chainmail", "robe-of-the-magi"], "tip": "高攻速+护甲+智力持续魔伤，平滑直通帕拉斯玛"},
+    "ancient-janggo": {"name_zh": "韧鼓", "name_en": "Drum of Endurance", "cost": 1650, "role": "support", "score_base": 75.0, "ingredients": ["robe-of-the-magi", "wind-lace"], "tip": "300万局法系/辅助高性价比光环装（剧毒68%/炸弹58%/黑贤56%/冰女52%）"},
+    "bfury": {"name_zh": "狂战斧", "name_en": "Battle Fury", "cost": 4100, "role": "weapon", "score_base": 77.0, "ingredients": ["broadsword", "claymore"], "tip": "近战分裂清波+回蓝回血，凯(58%)与军团(55%，可钉住+4.9%)清怪核心"},
 }
 
 # 热门英雄开局技能加点专家覆盖（slot 优先级：主升, 副升, 1级过渡；其余英雄自动根据流派与招牌词条推导）

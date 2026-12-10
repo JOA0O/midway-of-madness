@@ -1055,6 +1055,79 @@ class TestMidwayAdvisor(unittest.TestCase):
         self.assertGreaterEqual(len(pb.get("npc_skip") or []), 3)
         self.assertIn("act2", pb.get("stage_warnings") or {})
 
+    def test_21_all_20_heroes_3m_meta_and_synergies(self) -> None:
+        """验证全 20 位活跃英雄 300 万局专属策略库完整性、实时双纪念品组合触发、专属高胜率装与钉住建议、以及绝配队友提示。"""
+        from advisor.hero_meta import HERO_META_3M
+        from advisor.knowledge import EXTRA_SHOP_ITEMS
+
+        self.assertEqual(len(HERO_META_3M), 20)
+        sv_ids = {s["id"] for s in self.data["souvenirs"]}
+        valid_items = set(EXTRA_SHOP_ITEMS.keys()) | set(self.data["materials"].keys()) | {a["slug"] for a in self.data["antiques"]}
+        for hid, hm in HERO_META_3M.items():
+            self.assertIn(hid, self.data["heroes"])
+            self.assertEqual(len(hm["top_souvenirs"]), 5, f"{hid} 应有 5 个开局最高胜率纪念品")
+            self.assertGreaterEqual(len(hm["top_pairs"]), 2)
+            self.assertEqual(len(hm["top_items"]), 6)
+            for s in hm["top_souvenirs"]:
+                self.assertIn(s["id"], sv_ids)
+            for p in hm["top_pairs"]:
+                self.assertIn(p["s1"], sv_ids)
+                self.assertIn(p["s2"], sv_ids)
+            for it in hm["top_items"]:
+                self.assertIn(it["id"], valid_items)
+
+        # 1) 实时双纪念品神级组合：琼英碧灵已持有美杜莎宝石时，三选一刷出幽冥行者披风触发 91% 胜率 S+ 强推！
+        p0 = HERO_META_3M["muerta"]["top_pairs"][0]
+        ev_pair = self.engine.evaluate_choices(
+            candidates=[{"slot_label": "左卡", "kind": "souvenir", "id": p0["s2"], "name": "pair_target"}],
+            my_hero_id="muerta",
+            ally_hero_ids=["muerta", "largo", "legion_commander", "shredder"],
+            difficulty="jester",
+            owned_souvenirs=[p0["s1"]],
+        )
+        self.assertGreaterEqual(ev_pair["choices"][0]["score"], 95.0)
+        self.assertTrue(any("神级双件" in r and "91%" in r for r in ev_pair["choices"][0]["reasons"]))
+
+        # 2) 开局最高胜率纪念品加权：冰女 Top1 (+32.1%) 与 玛西 Top1 (+33.9%) 均达 S 级
+        cm_top1 = HERO_META_3M["crystal_maiden"]["top_souvenirs"][0]["id"]
+        ev_cm = self.engine.evaluate_choices(
+            candidates=[{"slot_label": "中卡", "kind": "souvenir", "id": cm_top1, "name": "cm_top1"}],
+            my_hero_id="crystal_maiden",
+            ally_hero_ids=["crystal_maiden", "largo"],
+            difficulty="jester",
+        )
+        self.assertGreaterEqual(ev_cm["choices"][0]["score"], 82.0)
+        self.assertTrue(any("300万局开局Top1" in r for r in ev_cm["choices"][0]["reasons"]))
+
+        # 3) 本英雄高胜率神装 + 专属钉住(Pin)推荐：飞机差钱买不起 A杖(4200金) 时明确推荐钉住 (+12.0%)；琼英买帕拉斯玛(82%胜率) S+ 必买
+        ev_pin = self.engine.evaluate_shop(
+            shop_items=[{"kind": "extra_item", "id": "ultimate-scepter", "name": "阿哈利姆神杖", "price": 4200}],
+            my_hero_id="gyrocopter",
+            ally_hero_ids=["gyrocopter", "largo"],
+            difficulty="jester",
+            current_gold=1800,
+            act=2,
+        )
+        self.assertIn("推荐钉住", ev_pin["items"][0]["action_tag"])
+        self.assertIn("+12.0%", ev_pin["items"][0]["action_tag"])
+
+        ev_parasma = self.engine.evaluate_shop(
+            shop_items=[{"kind": "extra_item", "id": "parasma", "name": "帕拉斯玛（圣斧）", "price": 5975}],
+            my_hero_id="muerta",
+            ally_hero_ids=["muerta", "largo"],
+            difficulty="jester",
+            current_gold=7000,
+            act=3,
+        )
+        self.assertGreaterEqual(ev_parasma["items"][0]["score"], 90.0)
+        self.assertTrue(any("82%" in r for r in ev_parasma["items"][0]["reasons"]))
+
+        # 4) analyze() 返回完整中文 hero_meta 与绝配队友提示（飞机 + 朗戈 +16.5%）
+        an_gyro = self.engine.analyze("gyrocopter", ["gyrocopter", "largo", "venomancer", "mirana"], difficulty="jester")
+        self.assertIsNotNone(an_gyro.get("hero_meta"))
+        self.assertEqual(an_gyro["hero_meta"]["win_rate"], "48%")
+        self.assertTrue(any("绝配队友" in n and "+16.5%" in n for n in an_gyro["squad_analysis"]["tactical_notes"]))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -436,8 +436,51 @@ h2, h3 { font-size: 13px; font-weight: 800; color: #f5ecdc; }
 }
 .sdw-line { font-size: 11.5px; color: #f0dfb6; line-height: 1.42; }
 
+/* 本英雄 300 万局实证专属策略卡 */
+.hm-allies { display: flex; flex-wrap: wrap; gap: 4px; }
+.hm-ally { font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 5px; }
+.hm-ally.good { background: rgba(77,212,140,0.14); border: 1px solid rgba(77,212,140,0.34); color: #96f2be; }
+.hm-ally.warn { background: rgba(239,95,95,0.12); border: 1px solid rgba(239,95,95,0.30); color: #ffb3b3; }
+.hm-body { display: flex; flex-direction: column; gap: 7px; }
+.hm-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.hm-list { display: flex; flex-direction: column; gap: 4px; }
+.hm-row {
+  display: flex; align-items: center; gap: 5px; font-size: 11px; padding: 3px 6px;
+  background: #0f1522; border: 1px solid var(--border); border-radius: 6px;
+}
+.hm-rank { width: 15px; text-align: center; font-weight: 800; color: var(--gold); flex-shrink: 0; }
+.hm-ico { width: 17px; height: 17px; border-radius: 3px; object-fit: cover; flex-shrink: 0; }
+.hm-nm { color: #f3e9d2; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hm-wr { font-weight: 800; color: #7ee8ff; margin-left: auto; flex-shrink: 0; }
+.hm-delta { font-size: 10.5px; font-weight: 700; color: #8af0b9; flex-shrink: 0; }
+.hm-chase { font-size: 10px; color: var(--text-muted); max-width: 90px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hm-pair {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 7px;
+  background: linear-gradient(90deg, rgba(232,188,96,0.10), #0f1522 72%);
+  border: 1px solid rgba(232,188,96,0.28); border-radius: 6px; font-size: 11px;
+}
+.hm-pair-names { display: flex; align-items: center; gap: 4px; min-width: 0; flex-wrap: wrap; color: #f6e7c4; }
+.hm-plus { color: var(--gold); font-weight: 800; }
+.hm-pair-stat { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.hm-dmg { font-size: 10px; color: #f7c772; font-weight: 700; }
+.hm-items { display: flex; flex-wrap: wrap; gap: 4px; }
+.hm-item-chip {
+  font-size: 10.5px; padding: 2px 6px; border-radius: 5px; color: #e2e8f5;
+  background: #121a2a; border: 1px solid var(--border);
+}
+.hm-item-chip b { color: #fce3a4; }
+.hm-pin { font-style: normal; color: #8af0b9; font-weight: 700; }
+.hm-npc-bar { display: flex; flex-direction: column; gap: 4px; padding-top: 2px; border-top: 1px solid var(--border); }
+.hm-npc-grp { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.hm-npc-lbl { font-size: 10.5px; font-weight: 800; margin-right: 2px; }
+.hm-npc-lbl.good { color: #8af0b9; }
+.hm-npc-lbl.warn { color: #ff9c9c; }
+.hm-npc { font-size: 10.5px; padding: 1px 6px; border-radius: 5px; }
+.hm-npc.good { background: rgba(77,212,140,0.11); border: 1px solid rgba(77,212,140,0.28); color: #ccf7de; }
+.hm-npc.warn { background: rgba(239,95,95,0.10); border: 1px solid rgba(239,95,95,0.26); color: #ffc7c7; }
+
 @media (max-width: 720px) {
-  .two-col, .iron-rules, .pb-npc-grid { grid-template-columns: 1fr; }
+  .two-col, .iron-rules, .pb-npc-grid, .hm-grid { grid-template-columns: 1fr; }
   .stage-bar { grid-template-columns: repeat(5, 1fr); }
   .stage-btn { font-size: 11px; padding: 5px 2px; }
 }
