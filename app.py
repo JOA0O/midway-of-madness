@@ -135,6 +135,10 @@ def create_app(
     def index():
         return send_from_directory(WEB_DIR, "index.html")
 
+    @app.get("/api/portraits/<path:subpath>")
+    def api_local_portrait(subpath: str):
+        return send_from_directory(client.portraits_dir, subpath)
+
     @app.get("/api/bootstrap")
     def api_bootstrap():
         data = client.get_data()

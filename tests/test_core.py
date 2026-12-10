@@ -1128,6 +1128,80 @@ class TestMidwayAdvisor(unittest.TestCase):
         self.assertEqual(an_gyro["hero_meta"]["win_rate"], "48%")
         self.assertTrue(any("绝配队友" in n and "+16.5%" in n for n in an_gyro["squad_analysis"]["tactical_notes"]))
 
+    def test_22_new_heroes_bex_dawnbreaker_and_patch_dec10(self) -> None:
+        """验证 2026-12-10 新英雄（贝格至友 Bex & Bogg、破晓辰星 Dawnbreaker）、31 英雄图鉴、4 件新古董、本地头像端点与 GSI 映射。"""
+        from advisor.gsi import parse_gsi_payload
+        from advisor.knowledge import EXTRA_BASE_MATERIALS, EXTRA_SHOP_ITEMS
+
+        # 1) 全量 31 英雄 + 186 纪念品 + 31 古董 + 600+ 强化
+        self.assertEqual(len(self.data["heroes"]), 31)
+        self.assertGreaterEqual(len(self.data["souvenirs"]), 186)
+        self.assertGreaterEqual(len(self.data["antiques"]), 31)
+        self.assertGreaterEqual(len(self.data["augments"]), 600)
+        for hid in ("bex", "dawnbreaker"):
+            self.assertIn(hid, self.data["heroes"])
+            self.assertTrue((self.client.portrait_dir / f"{hid}.png").exists(), f"缺少新英雄头像: {hid}")
+            self.assertTrue((self.client.icon_dir / f"{hid}.png").exists(), f"缺少新英雄小图标: {hid}")
+
+        # 2) 4 件新古董图标与配方完整性
+        aq_slugs = {a["slug"] for a in self.data["antiques"]}
+        for new_aq in ("apex", "arcanists-armor", "vermillion-robe", "vindicators-axe"):
+            self.assertIn(new_aq, aq_slugs)
+            self.assertTrue((self.client.item_icon_dir / f"antique__{new_aq}.png").exists(), f"缺少新古董图标: {new_aq}")
+
+        # 3) 贝格至友 & 破晓辰星完整构筑分析 + 局前特殊配装联动 + 商店评价 + 左侧古董面板
+        an_bex = self.engine.analyze(
+            my_hero_id="bex",
+            ally_hero_ids=["bex", "dawnbreaker", "largo", "muerta"],
+            difficulty="puppet_king",
+            special_build_id="bex_endless_howling_mass",
+        )
+        self.assertEqual(an_bex["my_hero"]["name_zh"], "贝格至友")
+        self.assertEqual(an_bex["special_builds"]["selected_id"], "bex_endless_howling_mass")
+        self.assertGreaterEqual(len(an_bex["special_builds"]["options"]), 2)
+        self.assertTrue(any(s["id"] == "item_dark_carnival_relic_engorgers_orb" for s in an_bex["core_souvenirs"][:5]))
+
+        an_db = self.engine.analyze(
+            my_hero_id="dawnbreaker",
+            ally_hero_ids=["dawnbreaker", "bex", "largo", "muerta"],
+            difficulty="puppet_king",
+            special_build_id="db_pulsar_8_hammers",
+        )
+        self.assertEqual(an_db["my_hero"]["name_zh"], "破晓辰星")
+        self.assertEqual(an_db["special_builds"]["selected_id"], "db_pulsar_8_hammers")
+        self.assertTrue(any(s["id"] == "item_dark_carnival_relic_pulsar_explosion" for s in an_db["core_souvenirs"][:5]))
+        self.assertTrue(any(a["slug"] == "vermillion-robe" for a in an_db["antiques_plan"]["recommended"][:5]))
+
+        # 4) GSI 解析新英雄与新古董
+        known_m = set(self.data["materials"].keys()) | set(EXTRA_SHOP_ITEMS.keys()) | set(EXTRA_BASE_MATERIALS.keys())
+        parsed_bex = parse_gsi_payload(
+            payload={
+                "hero": {"name": "npc_dota_hero_bex", "level": 14},
+                "items": {
+                    "slot0": {"name": "item_dc_arcanists_armor"},
+                    "slot1": {"name": "item_dc_apex"},
+                    "slot2": {"name": "item_devastator"},
+                },
+            },
+            known_hero_ids=set(self.data["heroes"].keys()),
+            known_material_ids=known_m,
+            known_antique_slugs=aq_slugs,
+        )
+        self.assertEqual(parsed_bex["hero_id"], "bex")
+        self.assertIn("arcanists-armor", parsed_bex["owned_antiques"])
+        self.assertIn("apex", parsed_bex["owned_antiques"])
+        self.assertIn("parasma", parsed_bex["owned_materials"])
+
+        # 5) Flask 本地头像路由返回 200
+        hub = EventHub()
+        state = {"last_share_summary": "", "last_scan": None, "last_analysis": None, "current_context": {}}
+        app = create_app(self.client, self.engine, self.recognizer, hub, overlay_mode=False, state=state)
+        tc = app.test_client()
+        for p in ("/api/portraits/portrait/bex.png", "/api/portraits/portrait/dawnbreaker.png"):
+            resp = tc.get(p)
+            self.assertEqual(resp.status_code, 200)
+            self.assertGreater(len(resp.data), 500)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

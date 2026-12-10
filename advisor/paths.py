@@ -33,7 +33,7 @@ def get_data_dir() -> Path:
 
 
 def seed_bundled_data(target_data_dir: Path | None = None) -> None:
-    """首次运行 EXE 时，将内置的离线图鉴缓存与官方装备/英雄图标增量释放到可写数据目录。"""
+    """首次运行或升级新版 EXE 时，将内置的离线图鉴缓存与官方装备/英雄图标增量同步到可写数据目录。"""
     if not IS_FROZEN or not SEED_DATA_DIR.is_dir():
         return
     dst_root = target_data_dir or get_data_dir()
@@ -43,7 +43,18 @@ def seed_bundled_data(target_data_dir: Path | None = None) -> None:
             continue
         rel = src.relative_to(SEED_DATA_DIR)
         dst = dst_root / rel
-        if not dst.exists():
+        should_copy = not dst.exists()
+        if not should_copy and rel.name == "midway_data.json":
+            # 若新版 EXE 内置图鉴包含更多英雄或更新时间戳，自动覆盖旧本地缓存，确保新英雄立即生效
+            try:
+                import json as _json
+                s_obj = _json.loads(src.read_text(encoding="utf-8"))
+                d_obj = _json.loads(dst.read_text(encoding="utf-8"))
+                if len(s_obj.get("heroes") or {}) > len(d_obj.get("heroes") or {}) or int(s_obj.get("fetched_at") or 0) > int(d_obj.get("fetched_at") or 0):
+                    should_copy = True
+            except Exception:
+                should_copy = True
+        if should_copy:
             dst.parent.mkdir(parents=True, exist_ok=True)
             try:
                 shutil.copy2(src, dst)

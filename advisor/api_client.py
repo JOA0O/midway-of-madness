@@ -365,10 +365,10 @@ class MidwayDataClient:
             p_path = self.portrait_dir / f"{hid}.png"
             i_path = self.icon_dir / f"{hid}.png"
             if force or not p_path.exists():
-                if h.get("portrait_url"):
+                if str(h.get("portrait_url") or "").startswith("http"):
                     tasks.append((h["portrait_url"], p_path))
             if force or not i_path.exists():
-                if h.get("icon_url"):
+                if str(h.get("icon_url") or "").startswith("http"):
                     tasks.append((h["icon_url"], i_path))
 
         downloaded = 0

@@ -286,8 +286,8 @@ BOSSES: List[Dict[str, Any]] = [
         "hp": "150,000",
         "armor": 65,
         "mr": "35%",
-        "positioning": "远离贴脸（弹跳球随距离散开更好躲）；地暗停手进移动聚光圈；奇迹之轮（直线锯片）立刻退到圈外无弹道侧翼或开吹风/风之杖！",
-        "counter_tip": "📊300万局数据（仅 61% 通过率）：物理等效血量高达 73.5 万，魔抗仅 35% → 单体魔伤杀王快 3 倍以上！奇迹之轮触碰 59% 致死（1500–2000 无视魔免纯粹伤），务必留吹风/风之杖或走位去圈外安全翼；队友进棺材立刻集火救出。",
+        "positioning": "远离贴脸（弹跳球随距离散开更好躲）；地暗停手进移动聚光圈；奇迹之轮（直线车轮）已改物理伤害且不再从底部施放，留吹风/风之杖或退至圈外无弹道侧翼！",
+        "counter_tip": "📊300万局+12/10更新：15万血/65高甲，2026-12-10补丁后首领魔抗随难度提高且车轮改物理伤害+聚光灯对召唤物2倍伤；全队仍需稳健单体混伤/破甲并集火救棺材队友。",
         "favors_tags": ["Damage", "Survival", "Mobility", "Spell"],
     },
 ]
@@ -326,6 +326,8 @@ HERO_ALIASES: Dict[str, List[str]] = {
     "ursa": ["熊战士", "拍拍熊", "拍拍", "ursa"],
     "windrunner": ["风行者", "风行", "windranger", "windrunner", "wr"],
     "spirit_breaker": ["裂魂人", "白牛", "spirit breaker", "spiritbreaker", "sb"],
+    "dawnbreaker": ["破晓辰星", "破晓", "锤妹", "大锤", "dawnbreaker", "db"],
+    "bex": ["贝格至友", "贝格", "小贝", "波格", "舒格斯", "bex", "bex & bogg", "bogg"],
 }
 
 # 古董角色中文标签（完整覆盖 7.42a 全部 6 种 role）
@@ -544,6 +546,8 @@ HERO_SKILL_ORDER_OVERRIDES: Dict[str, Dict[str, Any]] = {
     "troll_warlord": {"primary": "E", "secondary": "W", "value_one": "Q", "tip": "主 E 热血战魂狂叠攻速融化首领，副 W 旋风飞斧清波兼致盲保命，Q 切换形态 1 级够用，有 R 战斗专注保命防秒。"},
     "muerta": {"primary": "E", "secondary": "Q", "value_one": "W", "tip": "主 E 神枪在手双重射击打爆清波与单点，副 Q 弹跳子弹补伤害，W 唤魂 1 级控场减速，有 R 越界无视护甲融化 65 甲科里奥克奇！"},
     "axe": {"primary": "E", "secondary": "Q", "value_one": "W", "tip": "主 E 反击螺旋贴脸转清怪核心，副 Q 狂战士之吼强嘲讽加高额护甲扛首领，W 1 级提速，有 R 淘汰之刃收割。"},
+    "dawnbreaker": {"primary": "Q", "secondary": "E", "value_one": "W", "tip": "主 Q 星破天惊三连锤清波兼眩晕（必出魔晶免控自由移动），副 E 熠熠生辉稳定暴击奶队友，W 上界重锤 1 级位移拉扯，有 R 天光现世必点（拿脉冲星/闪光重锤 1 级即可学 R！）。"},
+    "bex": {"primary": "Q", "secondary": "E", "value_one": "W", "tip": "主 Q 寰宇魔物缠绕+召唤魔物叠疯狂值（魔晶死亡分裂），副 E 舒格斯尖啸持续法爆（开大期间变全向 AOE！），W 邪异之握 1 级群拉减速，有 R 神嚎之沌必点（拿鲸吞宝珠 1 级可学 R 滚球滚雪球！）。"},
 }
 
 
@@ -993,6 +997,62 @@ SPECIAL_BUILDS: Dict[str, List[Dict[str, Any]]] = {
             "decision_tip": "炸弹人最适配自动触发纪念品（光球 / 基恩信标 / 御风者护甲，慎拿大招纪念品）；前期 2/3 技能对点清怪，商店专买该纪念品的强化！",
         },
     ],
+    "bex": [
+        {
+            "id": "bex_endless_howling_mass",
+            "name": "鲸吞宝珠 · 无限滚球全向尖啸流",
+            "tag": "滚球清屏",
+            "source": "2026-12-10 新英雄",
+            "route": "spell",
+            "core_souvenirs": ["item_dark_carnival_relic_engorgers_orb", "item_dark_carnival_relic_curse_whistle"],
+            "core_antiques": ["spell-prism", "timeless-relic", "arcanists-armor"],
+            "core_items": ["aghanims-shard", "octarine-core", "shivas-guard", "wind-waker"],
+            "display_items": ["阿哈利姆魔晶", "法术棱镜", "永恒遗物", "玲珑心", "希瓦的守护", "秘术师铠甲"],
+            "key_augments": ["舒格斯尖啸", "神嚎之沌", "冷却"],
+            "decision_tip": "开局抢「鲸吞宝珠」1 级直接学大招，击杀怪群无限延长滚球持续时间并扩大范围；大招期间全伤害护盾+全向舒格斯尖啸清屏，补魔晶掉盾自动生魔物！",
+        },
+        {
+            "id": "bex_cosmic_bilesac_bomber",
+            "name": "胆囊肿胀 · 寰宇魔物自爆召唤流",
+            "tag": "自爆召唤",
+            "source": "2026-12-10 新英雄",
+            "route": "cooldown",
+            "core_souvenirs": ["item_dark_carnival_relic_bloated_bilesac", "item_dark_carnival_relic_fertile_wraps"],
+            "core_antiques": ["book-of-the-dead", "spell-prism", "trident"],
+            "core_items": ["aghanims-shard", "octarine-core", "parasma"],
+            "display_items": ["阿哈利姆魔晶", "冥灵书", "法术棱镜", "玲珑心", "帕拉斯玛（圣斧）"],
+            "key_augments": ["寰宇魔物", "邪异之握", "冷却"],
+            "decision_tip": "「胆囊肿胀」让魔物阵亡 100% 自爆 + 「丰饶裹布」邪异之握击杀 50% 再生魔物 + 魔晶死亡分裂双魔物，注意终局王聚光灯对召唤物 2 倍伤害，及时补本体法伤。",
+        },
+    ],
+    "dawnbreaker": [
+        {
+            "id": "db_pulsar_8_hammers",
+            "name": "脉冲星爆发 · 落地 8 锤天光清屏流",
+            "tag": "全图核弹",
+            "source": "2026-12-10 新英雄",
+            "route": "spell",
+            "core_souvenirs": ["item_dark_carnival_relic_pulsar_explosion", "item_dark_carnival_relic_gleaming_hammer"],
+            "core_antiques": ["spell-prism", "timeless-relic", "vermillion-robe"],
+            "core_items": ["ultimate-scepter", "aghanims-shard", "octarine-core", "shivas-guard"],
+            "display_items": ["阿哈利姆神杖", "阿哈利姆魔晶", "法术棱镜", "朱红长袍", "玲珑心"],
+            "key_augments": ["天光现世", "上界重锤", "冷却"],
+            "decision_tip": "「脉冲星爆发」/「闪光重锤」均可 1 级学大招！天光落地朝八方狂甩 8 把重锤+直接满层辰星破晓，配 A 杖落地跟随光环与魔晶星破天惊免控，清波奶队两不误。",
+        },
+        {
+            "id": "db_sunward_battery_brawler",
+            "name": "向阳战甲 + 太阳能电池 · 奶锤站撸流",
+            "tag": "前排暴击奶",
+            "source": "2026-12-10 新英雄",
+            "route": "survival",
+            "core_souvenirs": ["item_dark_carnival_relic_sunward_armor", "item_dark_carnival_relic_solar_battery"],
+            "core_antiques": ["vermillion-robe", "arcanists-armor", "penta-edged-sword", "vindicators-axe"],
+            "core_items": ["aghanims-shard", "assault-cuirass", "daedalus", "satanic"],
+            "display_items": ["阿哈利姆魔晶", "朱红长袍", "强袭胸甲", "代达罗斯之殇", "撒旦之邪力"],
+            "key_augments": ["星破天惊", "熠熠生辉", "冷却"],
+            "decision_tip": "「向阳战甲」挨打 17% 反击星破天惊且熠熠生辉变为重锤撞击，配「太阳能电池」5 秒 +100 攻速刀刀暴击奶全队，肉装朱红长袍/强袭站撸全场！",
+        },
+    ],
 }
 
 
@@ -1062,6 +1122,11 @@ THREE_MILLION_PLAYBOOK: Dict[str, Any] = {
             "tag": "加时别贪怪",
             "tone": "warn",
             "text": "金币与经验 100% 全队共享；号角响进加时后金币暴跌，死一次亏 500–1000 金绝对不值得刷！若你握有全队最后一条命，拖进加时哪怕瞬间团灭也算全队过关！",
+        },
+        {
+            "tag": "12/10 补丁变化",
+            "tone": "gold",
+            "text": "刷新起步价改为 75 金（每打完一个首领 +75 金）；基础技能强化整体加强、纪念品强化削弱；老滑头改为 2 关归还装备；终王车轮改物理伤害且不再从底部施放。",
         },
     ],
     "npc_take": [
