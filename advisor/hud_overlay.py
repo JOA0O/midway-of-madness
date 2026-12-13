@@ -152,7 +152,7 @@ kernel32.GetModuleHandleW.restype = wt.HMODULE
 # ------------------------------------------------------------------
 # 极简发光星标 & 灵动岛胶囊绘制
 # ------------------------------------------------------------------
-from .paths import SEED_DATA_DIR, get_data_dir
+from .paths import FONTS_DIR, SEED_DATA_DIR, get_data_dir
 
 _FONT_CACHE: Dict[Tuple[int, bool], ImageFont.FreeTypeFont] = {}
 _TREE_ICON_CACHE: Dict[Tuple[str, int, int], Optional[Image.Image]] = {}
@@ -534,22 +534,49 @@ def _draw_crafting_tree_panel(
 
 
 def _get_font(size: int, bold: bool = True) -> ImageFont.ImageFont:
+    """获取可渲染简中的字体。
+
+    注意：`ImageFont.load_default()` 不含 CJK 字形，一旦走到该分支，HUD 上的中文
+    会整片变成 □□□ 方框（被用户当成乱码）。因此这里尽可能多地覆盖常见字体，
+    并优先使用项目自带字体，最后才退回 Pillow 内置位图字体。
+    """
     key = (size, bold)
     if key in _FONT_CACHE:
         return _FONT_CACHE[key]
-    paths = (
-        [r"C:\Windows\Fonts\msyhbd.ttc", r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf"]
-        if bold
-        else [r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf"]
-    )
-    for p in paths:
-        if Path(p).exists():
-            try:
+
+    candidates: List[str] = []
+    if bold:
+        candidates += [r"C:\Windows\Fonts\msyhbd.ttc", r"C:\Windows\Fonts\msyhbd.ttf"]
+    candidates += [r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\msyh.ttf"]
+    candidates += [
+        r"C:\Windows\Fonts\simhei.ttf",
+        r"C:\Windows\Fonts\Deng.ttf",
+        r"C:\Windows\Fonts\Dengb.ttf",
+        r"C:\Windows\Fonts\simsun.ttc",
+        r"C:\Windows\Fonts\simkai.ttf",
+    ]
+    # 允许随包分发字体（assets/fonts/），避免精简版系统缺中文字体
+    for name in (("SourceHanSansSC-Bold.otf", "NotoSansSC-Bold.otf") if bold else ("SourceHanSansSC-Regular.otf", "NotoSansSC-Regular.otf")):
+        candidates.append(str(FONTS_DIR / name))
+
+    for p in candidates:
+        try:
+            if Path(p).exists():
                 f = ImageFont.truetype(p, size)
                 _FONT_CACHE[key] = f
                 return f
-            except Exception:
-                pass
+        except Exception:
+            continue
+
+    # 直接按字体名交给 Pillow 解析（Windows 会到系统字体目录查找）
+    for name in ("msyhbd.ttc", "msyh.ttc", "simhei.ttf", "simsun.ttc"):
+        try:
+            f = ImageFont.truetype(name, size)
+            _FONT_CACHE[key] = f
+            return f
+        except Exception:
+            continue
+
     return ImageFont.load_default()
 
 

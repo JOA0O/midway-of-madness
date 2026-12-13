@@ -81,6 +81,10 @@ class MidwayDataClient:
         url = f"{BASE_URL}{path}"
         resp = self._session.get(url, timeout=timeout)
         resp.raise_for_status()
+        # 站点若未在 Content-Type 里声明 charset，requests 会回退到 ISO-8859-1，
+        # 导致整份图鉴中文全变乱码（脜脴脙...）。这里强制按 UTF-8 解析。
+        if "charset" not in (resp.headers.get("content-type") or "").lower():
+            resp.encoding = "utf-8"
         return _extract_bootstrap_json(resp.text)
 
     @staticmethod

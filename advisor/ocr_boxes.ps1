@@ -1,4 +1,4 @@
-﻿param(
+param(
     [Parameter(Mandatory = $true)][string]$ImagePath,
     [Parameter(Mandatory = $true)][string]$OutPath
 )
@@ -22,9 +22,33 @@ Function Await($WinRtTask, $ResultType) {
 [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null
 [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType = WindowsRuntime] | Out-Null
 [Windows.Globalization.Language, Windows.Foundation, ContentType = WindowsRuntime] | Out-Null
+[Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage.Streams, ContentType = WindowsRuntime] | Out-Null
+[Windows.Storage.Streams.DataWriter, Windows.Storage.Streams, ContentType = WindowsRuntime] | Out-Null
 
-$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($ImagePath)) ([Windows.Storage.StorageFile])
-$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+# WinRT 的 StorageFile.GetFileFromPathAsync 只允许访问「应用可访问」的目录：
+# 当 TEMP 被重定向到非系统盘、或图片位于受保护/非代理盘符时，它会抛
+# 0x80131500（One or more errors occurred），OCR 整条链路静默返回空结果。
+# 兜底：用 System.IO 读字节，再灌进内存流解码，绕开 StorageFile 的路径校验。
+$stream = $null
+try {
+    $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($ImagePath)) ([Windows.Storage.StorageFile])
+    $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+} catch {
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($ImagePath)
+    } catch {
+        throw "无法读取图片: $ImagePath ($($_.Exception.Message))"
+    }
+    $mem = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+    $writer = New-Object Windows.Storage.Streams.DataWriter($mem)
+    $writer.WriteBytes([byte[]]$bytes)
+    Await ($writer.StoreAsync()) ([UInt32]) | Out-Null
+    $writer.DetachStream() | Out-Null
+    $writer.Dispose()
+    $mem.Seek(0) | Out-Null
+    $stream = $mem
+}
+
 $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
 $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
 

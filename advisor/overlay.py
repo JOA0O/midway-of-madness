@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import threading
 import time
@@ -77,22 +78,102 @@ def play_cue(kind: str = "trigger") -> None:
     threading.Thread(target=_beep, daemon=True).start()
 
 
-def copy_to_clipboard(text: str) -> bool:
-    """将 UTF-8 字符串可靠写入 Windows 系统剪贴板（无需额外依赖）。"""
+def _copy_via_win32(text: str) -> bool:
+    """直接写 CF_UNICODETEXT，全程 UTF-16 内存传递，不经过任何子进程/管道编码转换。"""
+    from ctypes import wintypes
+
+    CF_UNICODETEXT = 13
+    GMEM_MOVEABLE = 0x0002
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = wintypes.LPVOID
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+    kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalFree.restype = wintypes.HGLOBAL
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.restype = wintypes.BOOL
+    user32.CloseClipboard.restype = wintypes.BOOL
+    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
+
+    # 剪贴板可能被其它进程短暂占用，重试若干次再放弃
+    opened = False
+    for _ in range(10):
+        if user32.OpenClipboard(None):
+            opened = True
+            break
+        time.sleep(0.05)
+    if not opened:
+        return False
+
+    try:
+        if not user32.EmptyClipboard():
+            return False
+        buf = ctypes.create_unicode_buffer(text)  # 自带结尾 \0
+        size = ctypes.sizeof(buf)
+        h = kernel32.GlobalAlloc(GMEM_MOVEABLE, size)
+        if not h:
+            return False
+        ptr = kernel32.GlobalLock(h)
+        if not ptr:
+            kernel32.GlobalFree(h)
+            return False
+        try:
+            ctypes.memmove(ptr, ctypes.addressof(buf), size)
+        finally:
+            kernel32.GlobalUnlock(h)
+        if not user32.SetClipboardData(CF_UNICODETEXT, h):
+            kernel32.GlobalFree(h)
+            return False
+        return True
+    finally:
+        user32.CloseClipboard()
+
+
+def _copy_via_powershell(text: str) -> bool:
+    """兜底通道：把文本以 Base64 内嵌进 -EncodedCommand，彻底绕开 stdin 代码页解码。"""
     import subprocess
+
+    encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
+    # Set-Clipboard 偶尔因剪贴板被其它进程占用而抛 CLIPBRD_E_CANT_OPEN，脚本内重试
+    script = (
+        "$t=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + encoded + "'));"
+        "for($i=0;$i -lt 10;$i++){"
+        "  try{ Set-Clipboard -Value $t; exit 0 }"
+        "  catch{ Start-Sleep -Milliseconds 60 }"
+        "}"
+        "exit 1"
+    )
+    cmd = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     try:
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        p = subprocess.Popen(
-            ["powershell", "-NoProfile", "-Command", "$input | Set-Clipboard"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+        p = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", cmd],
+            capture_output=True,
+            timeout=12,
             creationflags=creationflags,
         )
-        p.communicate(input=text.encode("utf-8"), timeout=5)
         return p.returncode == 0
     except Exception:
         return False
+
+
+def copy_to_clipboard(text: str) -> bool:
+    """将字符串可靠写入 Windows 系统剪贴板（UTF-16 原生写入，无编码损失，无需额外依赖）。"""
+    if not text:
+        return False
+    # 剪贴板规范使用 CRLF 换行，避免粘贴到聊天框后行尾错位
+    normalized = str(text).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
+    if _copy_via_win32(normalized):
+        return True
+    return _copy_via_powershell(normalized)
 
 
 def _is_down(vk: int) -> bool:

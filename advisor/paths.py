@@ -19,6 +19,8 @@ BUNDLE_DIR: Path = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent
 APP_DIR: Path = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parent.parent
 WEB_DIR: Path = BUNDLE_DIR / "web"
 OCR_SCRIPT_PATH: Path = BUNDLE_DIR / "advisor" / "ocr_boxes.ps1"
+ASSETS_DIR: Path = BUNDLE_DIR / "assets"
+FONTS_DIR: Path = ASSETS_DIR / "fonts"
 SEED_DATA_DIR: Path = BUNDLE_DIR / "seed_data"
 
 
