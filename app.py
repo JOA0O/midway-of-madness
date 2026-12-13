@@ -440,12 +440,23 @@ def create_app(
         if shop_items:
             try:
                 sig = scan_res.get("shop_signals") or {}
-                gold = sig.get("detected_gold")
-                if gold is None:
-                    gold = ctx.get("current_gold") or cur_ctx.get("current_gold") or 1500
+                # 金币优先级：官方 GSI 实时精确金币（15秒内活跃） > OCR 金币 > 手动输入金币
+                gsi_live = state.get("gsi_live") or {}
+                gsi_ts = float(gsi_live.get("updated_at") or gsi_live.get("received_at") or 0.0)
+                gsi_gold = gsi_live.get("gold") if (gsi_live.get("gold") is not None and (time.time() - gsi_ts) <= 15.0) else None
+                if gsi_gold is not None:
+                    gold = int(gsi_gold)
+                elif sig.get("detected_gold") is not None:
+                    gold = int(sig["detected_gold"])
+                elif ctx.get("current_gold") is not None:
+                    gold = int(ctx["current_gold"])
+                elif cur_ctx.get("current_gold") is not None:
+                    gold = int(cur_ctx["current_gold"])
+                else:
+                    gold = 1500
                 rcost = sig.get("detected_reroll_cost")
                 if rcost is None:
-                    rcost = ctx.get("reroll_cost") or cur_ctx.get("reroll_cost") or 100
+                    rcost = ctx.get("reroll_cost") if ctx.get("reroll_cost") is not None else (cur_ctx.get("reroll_cost") if cur_ctx.get("reroll_cost") is not None else 100)
                 free_r = 1 if sig.get("detected_free_reroll") else int(ctx.get("free_rerolls") or cur_ctx.get("free_rerolls") or 0)
                 sev = engine.evaluate_shop(
                     shop_items=shop_items,
@@ -991,18 +1002,23 @@ def main() -> None:
     ctrl = OverlayWindowController(url)
 
     def _run_clean_scan(min_score: float = 0.54) -> Dict[str, Any]:
-        """截屏前短暂隐藏悬浮窗与透明星标层，防止自身界面遮挡 Dota 2 游戏画面。"""
+        """截屏前短暂隐藏悬浮窗、透明星标层与左侧常驻面板，防止自身图标/文字污染 OCR 与商店识别。"""
         was_hud = hud.visible
         if was_hud:
             hud.hide()
+        was_left = bool(left_hud is not None and left_hud.visible)
+        if was_left:
+            left_hud.hide()
         was_visible = overlay_mode and ctrl._visible
         if was_visible:
             ctrl.hide()
-        if was_hud or was_visible:
+        if was_hud or was_left or was_visible:
             time.sleep(0.12)
         try:
             bgr, meta = capture_game_screen()
         finally:
+            if was_left and left_hud is not None and left_hud.enabled:
+                left_hud.refresh(state.get("left_antique_panel"))
             if was_visible and not hud.enabled:
                 ctrl.show(steal_focus=False)
         res = recognizer.recognize(bgr, min_score=min_score)
@@ -1066,8 +1082,19 @@ def main() -> None:
             shop_items = res.get("shop_items") or []
             if shop_items:
                 sig = res.get("shop_signals") or {}
-                gold = sig.get("detected_gold") or cur_ctx.get("current_gold") or 1500
-                rcost = sig.get("detected_reroll_cost") or cur_ctx.get("reroll_cost") or 100
+                # 官方 GSI 实时精确金币绝对优先（避免 OCR 把商品价格或血蓝误当金币！）
+                gsi_live = state.get("gsi_live") or {}
+                gsi_ts = float(gsi_live.get("updated_at") or gsi_live.get("received_at") or 0.0)
+                gsi_gold = gsi_live.get("gold") if (gsi_live.get("gold") is not None and (time.time() - gsi_ts) <= 15.0) else None
+                if gsi_gold is not None:
+                    gold = int(gsi_gold)
+                elif sig.get("detected_gold") is not None:
+                    gold = int(sig["detected_gold"])
+                elif cur_ctx.get("current_gold") is not None:
+                    gold = int(cur_ctx["current_gold"])
+                else:
+                    gold = 1500
+                rcost = sig.get("detected_reroll_cost") if sig.get("detected_reroll_cost") is not None else (cur_ctx.get("reroll_cost") if cur_ctx.get("reroll_cost") is not None else 100)
                 free_r = 1 if sig.get("detected_free_reroll") else int(cur_ctx.get("free_rerolls") or 0)
                 res["shop_eval"] = engine.evaluate_shop(
                     shop_items=shop_items,
@@ -1220,7 +1247,7 @@ def main() -> None:
         enabled = left_hud.set_enabled(target, panel_data=pdata)
         play_cue("pick" if enabled else "trigger")
         hub.publish("left_hud_state", {"enabled": enabled})
-        hub.publish("toast", {"type": "info", "text": "已开启左侧常驻适配古董面板（按 ; 显隐）" if enabled else "已隐藏左侧常驻适配古董面板"})
+        hub.publish("toast", {"type": "info", "text": "已开启左侧道中构筑面板（核心装/饰品/强化，按 ; 显隐）" if enabled else "已隐藏左侧道中构筑面板"})
 
     hotkeys = GlobalHotkeyListener(
         on_scan=_on_hotkey_scan,

@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .api_client import MidwayDataClient
 from .hero_meta import HERO_META_3M
+from .hero_profiles import CORE_WIN_PILLARS, resolve_hero_build_profile
 from .knowledge import (
     ANTIQUE_ROLE_ZH,
     BOSSES,
@@ -165,7 +166,10 @@ class MidwayAdvisorEngine:
             data=data,
         )
 
-        # 3. 核心纪念品评分排序（融合特殊配装 + 流派收束度 + 局势反向调权）
+        # 3. 核心纪念品评分排序（融合首件纪念品定路线 + 特殊配装 + 流派收束度 + 局势反向调权）
+        hero_build_profile = resolve_hero_build_profile(
+            my_hero_id, data, owned_materials=owned_materials, owned_souvenirs=owned_souvenirs
+        )
         scored_souvenirs = self._score_souvenirs(
             my_hero=my_hero,
             active_route=active_route,
@@ -176,6 +180,7 @@ class MidwayAdvisorEngine:
             convergence=convergence,
             situation=situation,
             special_build=selected_special,
+            hero_profile=hero_build_profile,
         )
 
         # 4. 古董合成路线与散件追踪（融合特殊配装 + 局势保命/破甲调权）
@@ -272,6 +277,8 @@ class MidwayAdvisorEngine:
             "boss_guide": boss_guide,
             "playbook": THREE_MILLION_PLAYBOOK,
             "hero_meta": self._enrich_hero_meta(my_hero_id, data),
+            "hero_build_profile": hero_build_profile,
+            "win_pillars": CORE_WIN_PILLARS,
             "share_summary": share_summary,
         }
 
@@ -862,6 +869,7 @@ class MidwayAdvisorEngine:
         convergence: Optional[Dict[str, Any]] = None,
         situation: Optional[Dict[str, Any]] = None,
         special_build: Optional[Dict[str, Any]] = None,
+        hero_profile: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         hid = my_hero["id"]
         sig_slugs = {it.get("slug") for it in (my_hero.get("signature_souvenirs") or []) if it.get("slug")}
@@ -946,6 +954,17 @@ class MidwayAdvisorEngine:
             if is_sig:
                 score += 15.0
                 reasons.append("高胜率招牌推荐")
+
+            # 首件纪念品定路线协同加成：一旦第 1 件纪念品已定路线，后续协同纪念品大幅加权！
+            sv_rt = (hero_profile or {}).get("active_souvenir_route")
+            if sv_rt:
+                synergy_ids = {
+                    x["id"] for x in (((hero_profile or {}).get("core_souvenirs") or {}).get("shared") or [])
+                    if x.get("id")
+                }
+                if s["id"] in synergy_ids:
+                    score += 16.0
+                    reasons.insert(0, f"🔥 高度协同「{sv_rt['route_name']}」（围绕「{sv_rt['anchor_souvenir_name']}」）")
 
             tags = s.get("tags") or []
             # 渐进收束核心：探索期（lock_ratio=0）允许所有本英雄可行流派竞争，收束后大幅强化同流派协同！
@@ -2060,6 +2079,9 @@ class MidwayAdvisorEngine:
         selected_special = (analysis.get("special_builds") or {}).get("selected")
         sb_core_items = set((selected_special or {}).get("core_items") or [])
         sb_name_short = str((selected_special or {}).get("name") or "")[:10]
+        hero_profile = analysis.get("hero_build_profile") or {}
+        profile_core_items_ordered = [it["id"] for it in (hero_profile.get("core_items") or [])]
+        profile_core_items = set(profile_core_items_ordered)
         my_hero = heroes_map[my_hero_id]
         active_route = analysis["routes"]["selected"]
         convergence = analysis["convergence"]
@@ -2087,6 +2109,7 @@ class MidwayAdvisorEngine:
         sv_scored_map = {s["id"]: s for s in self._score_souvenirs(
             my_hero, active_route, diff, analysis["squad_analysis"], owned_sv_set, data,
             convergence=convergence, situation=situation, special_build=selected_special,
+            hero_profile=analysis.get("hero_build_profile"),
         )}
         sv_raw_map = {s["id"]: s for s in data.get("souvenirs") or []}
 
@@ -2111,6 +2134,9 @@ class MidwayAdvisorEngine:
             if ap_b_all > 0 and ex_id in ("assault-cuirass", "mjollnir", "monkey-king-bar", "bloodthorn", "revenants-brooch"):
                 sc_std += min(14.0, ap_b_all * 0.9)
                 s_tag = "破65甲"
+            if ex_id in profile_core_items:
+                sc_std += 14.0
+                s_tag = "本英雄核心"
             if ex_id in sb_core_items:
                 sc_std += 16.0
                 s_tag = "套路核心"
@@ -2285,27 +2311,26 @@ class MidwayAdvisorEngine:
                     effect = ag.get("description", "")
                     if price <= 0:
                         price = 600 if ag.get("category") in ("eldritch", "socket_tool") else 450
-                    route_w = ROUTES[active_route]["augment_tags"]
-                    sc = 50.0 + RARITY_BONUS.get(ag.get("rarity_tier", "common"), 3.0)
-                    if ag.get("hero_id") == my_hero_id:
-                        sc += 20.0
-                        reasons.append(f"{my_hero['name_zh']}专属技能强化，商店刷到极赚")
-                    elif ag.get("hero_id"):
-                        sc -= 24.0
-                        reasons.append("非当前英雄技能强化，直接跳过")
-                    elif ag.get("category") in ("item_support", "socket_tool"):
-                        sc += 14.0
-                        reasons.append("装备镶孔/强化工具，放大核心古董收益")
+                    sc, reasons, aug_badge = self._score_augment_deep(
+                        ag=ag,
+                        my_hero=my_hero,
+                        active_route=active_route,
+                        diff=diff,
+                        mods=mods,
+                        hero_profile=hero_profile,
+                        sb_aug_kws=list((selected_special or {}).get("key_augments") or []),
+                        sb_name_short=sb_name_short,
+                        act=act,
+                    )
                     if cid in DATA_BACKED_SHOP_MUST_BUYS:
                         mb_bonus, mb_badge, mb_reason = DATA_BACKED_SHOP_MUST_BUYS[cid]
-                        sc += mb_bonus
+                        sc = min(99.0, max(sc, 90.0) + min(8.0, mb_bonus * 0.4))
                         item_badge = mb_badge
                         reasons.insert(0, mb_reason)
-                    for t in ag.get("tags") or []:
-                        if route_w.get(t, 0) > 0:
-                            sc += route_w[t] * 4.5
-                    score = min(98.0, max(18.0, round(sc, 1)))
-                    price_eff = "极高性价比" if score >= 78 else ("高性价比" if score >= 64 else "性价比偏低")
+                    elif aug_badge:
+                        item_badge = aug_badge
+                    score = min(99.0, max(16.0, round(sc, 1)))
+                    price_eff = "极高性价比（必买强化）" if score >= 84 else ("高性价比" if score >= 70 else "一般/避坑")
                     if not reasons:
                         reasons = [f"契合 {ROUTES[active_route]['name_zh']}"]
 
@@ -2503,9 +2528,11 @@ class MidwayAdvisorEngine:
             strict_buyback = int(round(buyback_gold * float(mods.get("buyback_strict_mult", 1.0))))
         else:
             strict_buyback = int(buyback_gold * 0.6)
+
+        # 买货排序：核心常规装备/强化工具/特惠饰品优先于顺手古董（古董非通关必需品！）
         buyable_core = sorted(
             [it for it in evaluated_items if it["action_code"] in ("must_buy", "good_buy")],
-            key=lambda x: (x.get("is_antique_rush", False), x["score"]),
+            key=lambda x: (not bool(x.get("is_antique_rush", False)), x["score"]),
             reverse=True,
         )
         recommended_buys: List[Dict[str, Any]] = []
@@ -2617,7 +2644,32 @@ class MidwayAdvisorEngine:
             situation=situation,
             max_trees=4,
             special_build=selected_special,
+            profile_core_item_ids=profile_core_items,
+            profile_core_items_ordered=profile_core_items_ordered,
         )
+
+        # 清晰 4 分组（解决商店界面杂乱：必买核心 / 差钱可钉住 / 顺手古董(非必需) / 跳过不看）
+        shop_groups: Dict[str, List[Dict[str, Any]]] = {
+            "must_buy_now": [],
+            "pin_or_save": [],
+            "optional_antiques": [],
+            "skip_or_low": [],
+        }
+        for it in evaluated_items:
+            if it.get("already_owned"):
+                continue
+            code = it.get("action_code", "skip")
+            is_aq = bool(it.get("is_antique_rush")) or it.get("kind") == "antique"
+            if code in ("must_buy", "good_buy") and not is_aq:
+                shop_groups["must_buy_now"].append(it)
+            elif is_aq and code in ("must_buy", "good_buy", "caution_buy", "hold_buyback", "cant_afford") and float(it.get("score", 0)) >= 68:
+                shop_groups["optional_antiques"].append(it)
+            elif code in ("caution_buy", "hold_buyback", "cant_afford") and float(it.get("score", 0)) >= 72:
+                shop_groups["pin_or_save"].append(it)
+            else:
+                shop_groups["skip_or_low"].append(it)
+
+        spendable_gold = max(0, current_gold - strict_buyback)
 
         return {
             "my_hero_name": my_hero["name_zh"],
@@ -2629,10 +2681,19 @@ class MidwayAdvisorEngine:
             "reroll_cost": reroll_cost,
             "buyback_gold": buyback_gold,
             "strict_buyback": strict_buyback,
+            "spendable_gold": spendable_gold,
             "recommended_spend": recommended_spend,
             "gold_after_buy": sim_gold,
             "safe_surplus": safe_surplus,
             "items": evaluated_items,
+            "shop_groups": shop_groups,
+            "budget_summary": {
+                "gold": current_gold,
+                "buyback_reserve": strict_buyback,
+                "spendable": spendable_gold,
+                "need_buyback_guard": current_gold < strict_buyback + 300,
+                "lives_left": lives_left,
+            },
             "recommended_buy_names": [it["name_zh"] for it in recommended_buys],
             "crafting_trees": crafting_trees,
             "tree_strategy_line": tree_strategy_line,
@@ -2660,15 +2721,29 @@ class MidwayAdvisorEngine:
         situation: Optional[Dict[str, Any]] = None,
         max_trees: int = 4,
         special_build: Optional[Dict[str, Any]] = None,
+        profile_core_item_ids: Optional[Set[str]] = None,
+        profile_core_items_ordered: Optional[List[str]] = None,
     ) -> Tuple[List[Dict[str, Any]], str]:
-        """生成当前英雄最核心装备（古董 + 常规核心大件）的多级合成树，标出局势/攻略理由与冲古董节点。"""
+        """生成当前英雄固定不变的最推荐核心装备多级合成树：
+        按本英雄固定毕业出装顺序锁定（3 棵常规核心大件 + 1 棵最适配古董），
+        绝不因商店货架刷新而乱跳顺序，仅在已完整拥有某件后顺延下一件；
+        商店刷出其中任一散件时，直接在固定树中亮起金色追溯高亮！
+        """
         mods = (situation or {}).get("modifiers") or {}
         surv_d = float(mods.get("survival_delta", 0.0))
         ap_b = float(mods.get("armor_pierce_bonus", 0.0))
         off_d = float(mods.get("offense_delta", 0.0))
         sit_tone = str((situation or {}).get("tone") or "good")
         role_weights = ROUTES.get(active_route, ROUTES["attack"])["antique_roles"]
-        sb_core_items = set((special_build or {}).get("core_items") or [])
+        sb_core_list = list((special_build or {}).get("core_items") or [])
+        sb_core_items = set(sb_core_list)
+        prof_ordered = list(profile_core_items_ordered or [])
+        prof_core_items = set(profile_core_item_ids or prof_ordered)
+        # 构造固定优先级顺序表（特殊套路核心 > 本英雄核心常规装固定顺序）
+        fixed_std_order: Dict[str, int] = {}
+        for iid in sb_core_list + prof_ordered:
+            if iid not in fixed_std_order:
+                fixed_std_order[iid] = len(fixed_std_order)
         sb_name = str((special_build or {}).get("name") or "")
 
         def _node_status(nid: str) -> str:
@@ -2810,6 +2885,9 @@ class MidwayAdvisorEngine:
             if ap_b > 0 and ex_id in ("assault-cuirass", "mjollnir", "monkey-king-bar", "bloodthorn", "revenants-brooch"):
                 sc += min(14.0, ap_b * 0.9)
                 strat_tag = "破65甲"
+            if ex_id in prof_core_items:
+                sc += 15.0
+                strat_tag = "核心装"
             if ex_id in sb_core_items:
                 sc += 18.0
                 strat_tag = "套路核心"
@@ -2849,39 +2927,38 @@ class MidwayAdvisorEngine:
                 "children": l1_children,
             })
 
-        def _aq_rank(t: Dict[str, Any]) -> Tuple[Any, ...]:
-            # 古董排序：已半成品且本店有缺口 > 本店有件 > 已半成品 > 攻略评分
-            return (t["completion_pct"] > 0 and t["has_shop_hit"], t["has_shop_hit"], t["shop_hit_count"], t["completion_pct"] > 0, t["score"])
+        def _aq_rank_fixed(t: Dict[str, Any]) -> Tuple[Any, ...]:
+            # 古董顺序完全固定按攻略评分（绝不随商店货架刷新乱跳！）
+            return (t["score"],)
 
-        def _std_rank(t: Dict[str, Any]) -> Tuple[Any, ...]:
-            # 常规装排序：先看局势/攻略契合度 + 本店命中（避免商店刷出偏题常规装盖过真正契合攻略的核心大件）
-            fits_guide = t["score"] >= 76.0
-            root_in_shop = 1 if (t["status"] in ("shop_best", "in_shop") and fits_guide) else 0
-            return (fits_guide and t["has_shop_hit"], root_in_shop, t["score"], t["shop_hit_count"])
+        def _std_rank_fixed(t: Dict[str, Any]) -> Tuple[Any, ...]:
+            # 常规核心大件顺序完全锁定：优先本英雄固定毕业出装顺序，其次攻略基础分（绝不按 has_shop_hit 乱跳！）
+            ord_idx = fixed_std_order.get(t["id"], 999)
+            return (ord_idx < 999, -ord_idx, t["score"])
 
-        antique_trees.sort(key=_aq_rank, reverse=True)
-        standard_trees.sort(key=_std_rank, reverse=True)
+        antique_trees.sort(key=_aq_rank_fixed, reverse=True)
+        standard_trees.sort(key=_std_rank_fixed, reverse=True)
 
-        # 古董核心树永远置顶（前 2 棵冲古董），下方紧跟 2 棵局势/攻略推荐的常规核心大件！
-        n_aq = max(1, max_trees // 2)
+        # 固定布局：前 3 棵本英雄最推荐核心大件（锁定不动）+ 第 4 棵最适配可选古董（锁定不动）
+        n_aq = 1 if max_trees >= 2 else 0
         n_std = max(1, max_trees - n_aq)
-        top_aqs = antique_trees[:n_aq]
         top_stds = standard_trees[:n_std]
-        picked = top_aqs + top_stds
+        top_aqs = antique_trees[:n_aq]
+        for t in top_stds:
+            t["category_zh"] = "核心装"
+        for t in top_aqs:
+            t["category_zh"] = "古董·可选"
+        picked = top_stds + top_aqs
 
-        # 生成 1 行局势+攻略策略摘要，直接画在合成树顶部
-        aq_names = "/".join(t["name_zh"] for t in top_aqs[:2])
-        std_name = top_stds[0]["name_zh"] if top_stds else ""
+        # 生成 1 行清晰策略摘要（树本身锁定不变，仅残命时加醒目保命提示）
+        std_names = "/".join(t["name_zh"] for t in top_stds[:2])
+        aq_name = top_aqs[0]["name_zh"] if top_aqs else ""
         if sit_tone == "warn" or surv_d >= 12.0:
-            strat_line = f"残命保命局：冲「{aq_names}」+ 补「{std_name}」"
-        elif ap_b > 0:
-            strat_line = f"65甲破甲局：主冲「{aq_names}」+「{std_name}」"
-        elif any(t["completion_pct"] > 0 for t in top_aqs):
-            strat_line = f"冲古董成型：优先补「{top_aqs[0]['name_zh']}」缺口"
+            strat_line = f"⚠残命保命 · 固定核心：{std_names}"
         elif sb_name:
-            strat_line = f"套路「{sb_name[:8]}」：冲「{aq_names}」"
+            strat_line = f"固定毕业目标({sb_name[:8]})：{std_names}"
         else:
-            strat_line = f"攻略主冲古董：{aq_names}" + (f" · 常规:{std_name}" if std_name else "")
+            strat_line = f"固定核心出装：{std_names}" + (f" · 古董(选):{aq_name}" if aq_name else "")
 
         return picked[:max_trees], strat_line
 
@@ -2984,14 +3061,28 @@ class MidwayAdvisorEngine:
             })
 
         sit = analysis.get("situation") or {}
+        hero_prof = analysis.get("hero_build_profile") or {}
+        sv_rt = hero_prof.get("active_souvenir_route")
+        if sv_rt and sv_rt.get("route_name"):
+            route_short = sv_rt["route_name"]
+        plan = hero_prof.get("mid_run_plan") or {}
+        act_key = "act1" if act <= 1 else ("act2" if act == 2 else "act3")
+        mid_run_tip = str(plan.get(act_key) or plan.get("act1") or "")
         return {
             "hero_id": my_hero_id,
             "hero_name": my_hero["name_zh"],
             "route_short": route_short,
+            "active_souvenir_route": sv_rt,
+            "act": act,
             "situation_tone": sit.get("tone", "good"),
             "situation_tag": sit.get("status_tag", ""),
             "owned_count": len(owned_names),
             "owned_names": owned_names[:8],
+            "archetype": hero_prof.get("archetype", ""),
+            "core_items": (hero_prof.get("core_items") or [])[:4],
+            "core_souvenirs": hero_prof.get("core_souvenirs") or {},
+            "core_augments": hero_prof.get("core_augments") or {},
+            "mid_run_tip": mid_run_tip,
             "antiques": antiques_out,
         }
 
@@ -3040,6 +3131,178 @@ class MidwayAdvisorEngine:
             f"优先技能强化：{aug_str}\n"
             f"终局要点：科里奥克奇 65 护甲，地暗停手进聚光圈，第一时间拆救人箱！"
         )
+
+    # ------------------------------------------------------------------
+    # 深度强化评估器（全面理解插槽载体/增幅摆位/单孔复制/邪异诅咒/英雄核心技能强化）
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _score_augment_deep(
+        ag: Dict[str, Any],
+        my_hero: Dict[str, Any],
+        active_route: str,
+        diff: Dict[str, Any],
+        mods: Dict[str, Any],
+        hero_profile: Dict[str, Any],
+        sb_aug_kws: List[str],
+        sb_name_short: str,
+        act: int = 1,
+    ) -> Tuple[float, List[str], str]:
+        """返回 (score, reasons, short_badge)，覆盖全部 6 类强化词条的真实通关机制。"""
+        cid = str(ag.get("id") or "")
+        cat = str(ag.get("category") or "")
+        nm = str(ag.get("name") or "")
+        desc = str(ag.get("description") or "")
+        my_hid = my_hero["id"]
+        primary_attr = str(my_hero.get("primary_attr") or "")
+        route_w = ROUTES[active_route]["augment_tags"]
+        reasons: List[str] = []
+        badge = ""
+
+        # 1) 强化插槽工具（升级器 / 复制器 / 提取器）
+        if cat == "socket_tool" or "socket_tool" in cid:
+            if "upgrade" in cid or "升级器" in nm:
+                return (
+                    96.0,
+                    ["🔥 S级必买！跳过胜率直降 8%，唯一能把主力技能强化升破 T4 传说至远古/神圣/不朽"],
+                    "★ 必买·升级器",
+                )
+            if "duplicate" in cid or "复制器" in nm:
+                return (
+                    93.0,
+                    ["🔥 S级单孔复制！先在装备里只留 1 颗最高阶主力技能强化再复制，100% 精准翻倍"],
+                    "★ 必买·复制器",
+                )
+            return (
+                66.0,
+                ["功能工具：拆出旧过渡装里的神级强化，或拆除带致命邪异诅咒的装备"],
+                "拆装工具",
+            )
+
+        # 2) 装备增幅/镶嵌强化（增幅器 / 相邻增幅器 / 基础属性 / 额外充能 / 主动技能）
+        if cat == "item_support" or "affix_support_" in cid or "affix_item_" in cid:
+            if "support_all" in cid or "强化增幅器" in nm:
+                return (
+                    94.0,
+                    ["💎 57% 胜局标配！放大同装备其余全部插槽(0/15/25/35%)，务必插进 4–8 孔主力大件（别插2孔BKB）"],
+                    "★ 必买·增幅器",
+                )
+            if "support_adjacent" in cid or "相邻插槽" in nm:
+                return (
+                    90.0,
+                    ["⚡ 顶级增幅(+25~100%)！放大正上方与正下方 2 颗强化，必须夹在两颗主力技能强化正中间"],
+                    "★ 相邻增幅",
+                )
+            if "item_stat_bonus" in cid or "基础属性" in nm:
+                return (
+                    84.0,
+                    ["⭐ 32% 胜局标配！放大装备面板与被动(+25~100%)，插在大炮/强袭/希瓦/玲珑心收益极高"],
+                    "★ 装备属性",
+                )
+            if "item_extra_charge" in cid or "额外充能" in nm:
+                return (
+                    82.0,
+                    ["⭐ 极品功能！多 1 次充能，插在刷新球/黑皇杖/风之杖/大推推质变"],
+                    "★ 额外充能",
+                )
+            return (
+                76.0,
+                ["强化装备主动效果(+25~100%)，适合插在撒旦/希瓦/黑皇杖/风之杖等高频主动装"],
+                "主动强化",
+            )
+
+        # 3) 邪异诅咒（Eldritch，弄臣 D3+：负面词条，12月7日后放背包也生效！）
+        if cat == "eldritch" or "eldritch_" in cid:
+            eld_pen = float(mods.get("eldritch_penalty", 0.0))
+            is_caster = active_route in ("spell", "cooldown", "support") or primary_attr == "int"
+            is_tank = active_route == "tank" or primary_attr == "str"
+            is_attack = active_route == "attack" or primary_attr == "agi"
+
+            if "move_speed" in cid or "移动速度" in nm:
+                return (
+                    26.0,
+                    ["🚫 避坑！-移速在 Boss 弹幕战极致命（放背包也生效，绝对别拿！）"],
+                    "避坑",
+                )
+            if "max_health" in cid or "生命值" in nm or "all_stats" in cid:
+                sc_e = 34.0 + eld_pen
+                return (
+                    max(18.0, sc_e),
+                    ["⚠ 高危负面：扣血上限易被高难 Boss 秒杀（注意：放背包同样生效！）"],
+                    "慎拿",
+                )
+            if "item_gold_cost" in cid or "商店商品价格" in nm:
+                if act >= 3:
+                    return (76.0, ["✅ 三幕后期可白嫖负面：商店已快毕业，涨价几乎无影响"], "后期可接")
+                return (42.0, ["⚠ 前中期商店涨价极亏经济（放背包也生效），尽量跳过"], "前期避坑")
+
+            # 按英雄职业精准判断可白嫖负面 vs 伤筋动骨负面
+            if is_attack and any(k in cid for k in ("intellect", "max_mana", "spell_amplification")):
+                return (78.0, ["✅ 物理核可放心白嫖！不吃智力/法强，用无伤负面换高倍率强化"], "安全可接")
+            if is_caster and any(k in cid for k in ("agility", "attack_speed", "attack_damage")):
+                return (78.0, ["✅ 法核可放心白嫖！不吃攻速/平A，用无伤负面换高倍率强化"], "安全可接")
+            if is_tank and any(k in cid for k in ("intellect", "agility")):
+                return (76.0, ["✅ 坦克可安全接受！不吃智敏，换取高倍率词条（注意：别选扣血/扣移速）"], "安全可接")
+            if (is_attack and any(k in cid for k in ("attack_damage", "attack_speed", "agility"))) or (
+                is_caster and any(k in cid for k in ("spell_amplification", "intellect", "max_mana"))
+            ) or (is_tank and "strength" in cid):
+                return (32.0, ["🚫 避坑！直接削弱本英雄核心输出/主属性（放背包也生效）"], "避坑")
+            return (54.0 + eld_pen, ["邪异负面词条（注意：放背包也生效，请确认不伤核心属性再拿）"], "留意负面")
+
+        # 4) 遇敌 NPC 强化（扎皮 / 憨包 / 胖墩 / 玻璃大炮 / 水花）
+        if cat == "encounter" or "event_npc_" in cid:
+            if "zappy" in cid or "魔抗" in nm or "法术" in nm or "技能增强" in nm:
+                return (88.0, ["🔥 扎皮神级增益：+15% 魔抗克终局王 / +8% 法伤纯正面无副作用！"], "★ 必拿增益")
+            if "tonko_cooldown" in cid or ("憨包" in nm and "冷却" in nm):
+                return (86.0, ["⭐ 憨包 +9% 减 CD（13% 胜局），高性价比核心增益"], "★ 推荐减CD")
+            if "glass_cannon" in cid or "玻璃大炮" in nm:
+                if active_route == "tank" or float(mods.get("survival_delta", 0.0)) >= 10.0:
+                    return (40.0, ["🚫 前排/残命严禁拿玻璃大炮（+10% 承伤极易暴毙）"], "避坑")
+                return (74.0, ["远程 C 位可用（+10% 输出/承伤），注意走位防秒杀"], "高风险输出")
+            if "splashy" in cid or "深潜" in nm or "水花" in nm:
+                return (36.0, ["🚫 水花属性互换收益低，数据实证直接拿金币更赚！"], "拿金币更赚")
+            if "grow" in cid or "长大" in nm:
+                return (78.0 if active_route == "tank" else 48.0, ["+25% 血量 -25 移速：仅前排坦克拿，脆皮慎拿"], "坦克可用")
+            if "shrink" in cid or "缩小" in nm:
+                return (76.0 if active_route in ("attack", "spell") else 50.0, ["+65 移速 -15% 血量：远程拉扯躲弹幕好用，血少慎拿"], "移速拉扯")
+
+        # 5) 英雄专属技能强化（核心：对齐 hero_build_profile["core_augments"]["skills"]！）
+        sc = 48.0 + RARITY_BONUS.get(ag.get("rarity_tier", "common"), 3.0)
+        prof_skill_names = [str(x.get("name") or "") for x in ((hero_profile.get("core_augments") or {}).get("skills") or [])]
+        if ag.get("hero_id") == my_hid:
+            sc += 16.0
+            matched_core_skill = any(
+                (sk and (sk in nm or nm in sk or (sk.split("·")[0].strip() in nm and ("·" not in sk or sk.split("·")[1].strip()[:2] in nm))))
+                for sk in prof_skill_names
+            )
+            if matched_core_skill:
+                sc += 24.0
+                badge = "★ 核心技能"
+                reasons.append(f"🔥 {my_hero['name_zh']}通关核心技能强化！单孔升传说→复制器翻倍→塞增幅器")
+            elif ag.get("slug") == (my_hero.get("signature_augment") or {}).get("slug"):
+                sc += 20.0
+                badge = "★ 招牌技能"
+                reasons.append(f"🔥 {my_hero['name_zh']}招牌词条，优先升级叠加")
+            else:
+                reasons.append(f"{my_hero['name_zh']}专属技能强化（次于主力输出技能词条）")
+        elif ag.get("hero_id"):
+            sc -= 26.0
+            reasons.append("非当前英雄技能强化，直接跳过")
+
+        if "额外技能等级" in nm or "冷却" in nm:
+            sc += 9.0
+            reasons.append("冷却/等级质变倍率，全阶段保值")
+        if sb_aug_kws and any(kw in nm or kw in desc for kw in sb_aug_kws):
+            sc += 16.0
+            badge = "★ 套路核心"
+            reasons.insert(0, f"🔥 契合特殊配装「{sb_name_short}」必叠强化")
+        for t in ag.get("tags") or []:
+            if route_w.get(t, 0) > 0:
+                sc += route_w[t] * 4.0
+        if any(t in ("Survival", "Healing", "Defense", "Mobility") for t in (ag.get("tags") or [])) and float(mods.get("survival_delta", 0.0)) >= 10.0:
+            sc += min(14.0, float(mods["survival_delta"]) * 0.65)
+            reasons.insert(0, "当前局势急需保命加权")
+
+        return min(99.0, max(16.0, round(sc, 1))), reasons[:3], badge
 
     # ------------------------------------------------------------------
     # 30 秒三选一实时打分推荐器（融合流派渐进收束 + 实时局势反向调权）
@@ -3095,6 +3358,7 @@ class MidwayAdvisorEngine:
         sv_scored_map = {s["id"]: s for s in self._score_souvenirs(
             my_hero, active_route, diff, analysis["squad_analysis"], owned_sv_set, data,
             convergence=convergence, situation=situation, special_build=selected_special,
+            hero_profile=analysis.get("hero_build_profile"),
         )}
         sv_raw_map = {s["id"]: s for s in data.get("souvenirs") or []}
         sa_map = data.get("souvenir_augments") or {}
@@ -3201,40 +3465,19 @@ class MidwayAdvisorEngine:
                     entry["icon_url"] = ag.get("icon_url", "")
                     entry["effect"] = ag.get("description", "")
                     entry["tags_zh"] = _tag_zh_list(ag.get("tags") or [])
-                    route_w = ROUTES[active_route]["augment_tags"]
-                    sc = 48.0 + RARITY_BONUS.get(ag.get("rarity_tier", "common"), 3.0)
-                    reasons = []
-                    if ag.get("hero_id") == my_hero_id:
-                        sc += 18.0
-                        reasons.append(f"{my_hero['name_zh']}专属技能强化")
-                        if ag.get("slug") == (my_hero.get("signature_augment") or {}).get("slug"):
-                            sc += 18.0
-                            reasons.append("官方图鉴招牌词条")
-                    elif ag.get("hero_id"):
-                        sc -= 22.0
-                        reasons.append("非当前英雄技能强化")
-
-                    if "额外技能等级" in ag["name"] or "冷却" in ag["name"]:
-                        sc += 9.0
-                        reasons.append("核心冷却/等级质变倍率")
-                    if sb_aug_kws and any(kw in ag["name"] or kw in ag.get("description", "") for kw in sb_aug_kws):
-                        sc += 15.0
-                        reasons.insert(0, f"🔥 契合特殊配装「{sb_name_short}」关键强化")
-                    for t in ag.get("tags") or []:
-                        if route_w.get(t, 0) > 0:
-                            sc += route_w[t] * 4.5
-                    if ag.get("category") == "eldritch":
-                        eld_pen = float(mods.get("eldritch_penalty", 0.0))
-                        sc += (6.0 if diff["tier"] <= 3 else 3.0) + eld_pen
-                        if eld_pen < 0:
-                            reasons.insert(0, "⚠ 当前残命/缺保命，慎拿扣血负面邪异！")
-                        else:
-                            reasons.append("邪异高倍率词条（留意负面代价）")
-                    if any(t in ("Survival", "Healing", "Defense", "Mobility") for t in (ag.get("tags") or [])) and float(mods.get("survival_delta", 0.0)) >= 10.0:
-                        sc += min(16.0, float(mods["survival_delta"]) * 0.7)
-                        reasons.insert(0, "当前局势急需保命加权")
-                    entry["score"] = min(99.0, max(18.0, round(sc, 1)))
-                    entry["reasons"] = reasons[:3] or [f"契合 {ROUTES[active_route]['name_zh']}"]
+                    sc, reasons, _ = self._score_augment_deep(
+                        ag=ag,
+                        my_hero=my_hero,
+                        active_route=active_route,
+                        diff=diff,
+                        mods=mods,
+                        hero_profile=analysis.get("hero_build_profile") or {},
+                        sb_aug_kws=sb_aug_kws,
+                        sb_name_short=sb_name_short,
+                        act=act,
+                    )
+                    entry["score"] = sc
+                    entry["reasons"] = reasons or [f"契合 {ROUTES[active_route]['name_zh']}"]
 
             elif kind == "antique":
                 entry["kind_label"] = "古董成品"
@@ -3298,6 +3541,8 @@ class MidwayAdvisorEngine:
         best_item = evaluated[best_idx] if best_idx >= 0 else None
         has_equip_choice = any(it.get("kind") in ("antique", "material", "extra_item") for it in evaluated)
         if has_equip_choice:
+            hp_ch = analysis.get("hero_build_profile") or {}
+            hp_core_ord = [it["id"] for it in (hp_ch.get("core_items") or [])]
             crafting_trees, tree_strategy_line = self._build_crafting_trees(
                 recommended_antiques=analysis["antiques_plan"]["recommended"],
                 materials_map=mat_map,
@@ -3307,6 +3552,9 @@ class MidwayAdvisorEngine:
                 active_route=active_route,
                 situation=situation,
                 max_trees=4,
+                special_build=selected_special,
+                profile_core_item_ids=set(hp_core_ord),
+                profile_core_items_ordered=hp_core_ord,
             )
         else:
             crafting_trees, tree_strategy_line = [], ""

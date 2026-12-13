@@ -24,8 +24,8 @@
         <button id="btnToggleHud" class="btn btn-gold" title="开启后直接在游戏原界面标星与右侧展示合成树，鼠标穿透">
           ★ 星标:开
         </button>
-        <button id="btnToggleLeftHud" class="btn btn-gold pill-hide" title="在屏幕左侧常驻展示最适配古董与配方进度（快捷键 ; ）">
-          🏺 左古董:开
+        <button id="btnToggleLeftHud" class="btn btn-gold pill-hide" title="在屏幕左侧常驻展示核心装备/纪念品/强化/道中口诀（快捷键 ; ）">
+          🧭 道中构筑:开
         </button>
         <div class="more-wrap pill-hide">
           <button id="btnMoreMenu" class="btn btn-ghost" title="更多工具">⋯</button>
@@ -113,6 +113,9 @@
           </div>
         </section>
 
+        <!-- 首件纪念品一键定路线条：R0 选完第 1 件纪念品点一下，后续装备/强化/纪念品/合成树全围绕其构筑 -->
+        <section id="firstSouvenirBar" class="first-sv-bar hidden"></section>
+
         <nav class="stage-bar" id="stageTabs">
           <button class="stage-btn active" data-stage="pregame">⓪ 开局前</button>
           <button class="stage-btn" data-stage="act1">① 一阶段</button>
@@ -127,6 +130,13 @@
             <div id="roleChips" class="role-chips"></div>
             <span id="squadGradeBadge" class="grade-chip">S</span>
           </div>
+
+          <section id="heroProfileCard" class="card mod-card hidden">
+            <div class="card-head">
+              <h3>🧭 本英雄通关配装与道中路线 <span class="hint-mini">核心常规装 + 纪念品 + 强化为主（古董仅顺手可选）</span></h3>
+            </div>
+            <div id="heroProfileBody" class="hp-body"></div>
+          </section>
 
           <section id="specialBuildsCard" class="card mod-card hidden">
             <div class="card-head">
@@ -179,6 +189,7 @@
 
         <!-- ① 一阶段：只看 Act 1 必拿 5 件 + 一阶段 3 首领口诀 -->
         <div class="stage-pane hidden" data-pane="act1">
+          <div id="act1MidRunTip" class="midrun-banner hidden"></div>
           <div id="act1DataWarn" class="stage-data-warn hidden"></div>
           <section class="card mod-card">
             <div class="card-head">
@@ -199,6 +210,7 @@
 
         <!-- ② 二阶段：只看 Act 2 成型 + 散件反推前3古董 + 二阶段 3 首领口诀 -->
         <div class="stage-pane hidden" data-pane="act2">
+          <div id="act2MidRunTip" class="midrun-banner hidden"></div>
           <div id="act2DataWarn" class="stage-data-warn hidden"></div>
           <section class="card mod-card">
             <div class="card-head">
@@ -228,6 +240,7 @@
 
         <!-- ③ 终局王：只看 成品古董/保命件 + 科里奥克奇 3 铁律 -->
         <div class="stage-pane hidden" data-pane="act3">
+          <div id="act3MidRunTip" class="midrun-banner hidden"></div>
           <div id="act3DataWarn" class="stage-data-warn hidden"></div>
           <section class="card mod-card boss-iron-card">
             <div class="card-head">
@@ -271,8 +284,9 @@
                 <button id="btnEditShopShelf" class="btn btn-xs btn-gold">选货架</button>
               </div>
             </div>
+            <div id="shopBudgetBar" class="shop-budget-bar hidden"></div>
             <div id="shopVerdictCompact" class="verdict-strip">按 <kbd>]</kbd> 扫商店，或点「选货架」算性价比与刷不刷</div>
-            <div id="shopItemsGrid" class="icon-cards-grid"></div>
+            <div id="shopItemsGrid" class="shop-grouped-wrap"></div>
             <div class="sub-label" style="margin-top:8px;">进店必买散件速查</div>
             <div id="shopTopPicksBar" class="mat-chips"></div>
           </section>

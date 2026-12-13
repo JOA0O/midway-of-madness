@@ -325,8 +325,9 @@ class TestMidwayAdvisor(unittest.TestCase):
         )
         payload = build_hud_payload_from_scan(fake_scan)
         self.assertIsNotNone(payload)
-        # 3 件货架商品 + 1 个刷新按钮原位徽章 = 4 个原位标记
-        self.assertEqual(len(payload["markers"]), 4)
+        # v2.0 降噪逻辑：只标高价值商品 + 刷新按钮，跳过/低分杂件不打标签，画面清爽！
+        self.assertGreaterEqual(len(payload["markers"]), 2)
+        self.assertLessEqual(len(payload["markers"]), 4)
         self.assertTrue(any(m["style"] in ("star_gold", "star_green") for m in payload["markers"]))
 
         # 验证 32-bit RGBA 渲染包含完全透明底与不透明星标像素
@@ -570,7 +571,9 @@ class TestMidwayAdvisor(unittest.TestCase):
         )
         hud_payload = build_hud_payload_from_scan(scan_sv)
         self.assertIsNotNone(hud_payload)
-        self.assertEqual(len(hud_payload["markers"]), 3)
+        self.assertGreaterEqual(len(hud_payload["markers"]), 1)
+        self.assertLessEqual(len(hud_payload["markers"]), 2)
+        self.assertTrue(any(m["style"] == "star_gold" for m in hud_payload["markers"]))
         self.assertTrue(all(m.get("layout") == "card" for m in hud_payload["markers"]))
 
         # 场景 B：两行排版技能强化三选一（电炎绝手：霹雳铁手 / 龙炎饼干 / 蜥蜴绝吻）
@@ -620,10 +623,10 @@ class TestMidwayAdvisor(unittest.TestCase):
         self.assertGreaterEqual(len(trees), 4, "应同时生成古董装与常规核心装共 4 棵合成树")
         cats = {t.get("category") for t in trees}
         self.assertEqual(cats, {"antique", "standard"}, f"合成树应同时包含古董装与常规核心装: {cats}")
-        # 古董核心树永远置顶，且冲古董散件带有明确 rush_badge 标识
-        self.assertEqual(trees[0].get("category"), "antique", "古董核心树应置顶展示")
-        self.assertTrue(any(t["has_shop_hit"] and t["category"] == "antique" for t in trees), f"古董合成树未高亮当前商店在售件: {trees}")
-        self.assertTrue(any(t["has_shop_hit"] and t["category"] == "standard" for t in trees), f"常规核心合成树未高亮当前商店在售件: {trees}")
+        # v2.0 核心理念：常规核心大件置顶，古董装作为可选补充放下方！
+        self.assertEqual(trees[0].get("category"), "standard", "常规核心大件树应置顶展示")
+        # 固定推荐树不再随商店乱跳：只要求已命中的核心装在固定树中亮起金色追溯高亮！
+        self.assertTrue(any(t["has_shop_hit"] and t["category"] == "standard" for t in trees), f"固定核心合成树未高亮当前商店在售件: {trees}")
         self.assertTrue(sev.get("tree_strategy_line"), "应输出 1 行局势+攻略策略摘要")
         self.assertTrue(
             any(it.get("is_antique_rush") and ("古董" in (it.get("rush_badge") or "") or "缺口" in (it.get("rush_badge") or "")) for it in sev["items"]),
@@ -694,10 +697,10 @@ class TestMidwayAdvisor(unittest.TestCase):
         # 魔龙枪与欢欣之刃为父子关系，不应在同一轮 recommended_buy_names 中重复扣款
         self.assertFalse("魔龙枪" in ev["recommended_buy_names"] and "欢欣之刃" in ev["recommended_buy_names"])
 
-        # 强袭胸甲差钱时应标「破甲差钱」而非「跳过」
+        # 强袭胸甲差钱时应标精确缺口金额与「可钉住」提示（v2.0 拒绝笼统的「差钱/跳过」）
         pl = build_hud_payload_from_scan({"shop_items": items, "shop_signals": {}, "shop_eval": ev})
-        ac_mk = pl["markers"][3]
-        self.assertIn("差钱", ac_mk["label"])
+        ac_mk = [m for m in pl["markers"] if m["box"] == items[3]["box"]][0]
+        self.assertTrue("差" in ac_mk["label"] and "钉住" in ac_mk["label"], f"应标出精确差额与可钉住: {ac_mk}")
 
         # 2) 折扣实价加分测试
         ev_full = self.engine.evaluate_shop(
@@ -1201,6 +1204,109 @@ class TestMidwayAdvisor(unittest.TestCase):
             resp = tc.get(p)
             self.assertEqual(resp.status_code, 200)
             self.assertGreater(len(resp.data), 500)
+
+    def test_23_v2_core_build_clean_shop_and_scene_separation(self) -> None:
+        """验证 v2.0 四大重构：全31英雄四位一体构筑档案、常规核心优先于古董、商店清晰分组与降噪HUD、左侧道中构筑面板渲染。"""
+        # 1) 全 31 位英雄均具备完整「核心常规装 + 纪念品 + 强化 + 四阶段道中路线」
+        for hid in self.data["heroes"].keys():
+            a = self.engine.analyze(hid, [hid], difficulty="jester", act=2)
+            hp = a.get("hero_build_profile")
+            self.assertIsNotNone(hp, f"{hid} 缺少 hero_build_profile")
+            self.assertGreaterEqual(len(hp["core_items"]), 4, f"{hid} 核心常规装不足")
+            self.assertTrue(hp["core_souvenirs"]["exclusive"] or hp["core_souvenirs"]["shared"], f"{hid} 缺少核心纪念品")
+            self.assertTrue(hp["core_augments"]["skills"], f"{hid} 缺少核心技能强化")
+            plan = hp["mid_run_plan"]
+            for stage_k in ("act1", "act2", "act3", "boss"):
+                self.assertTrue(plan.get(stage_k), f"{hid} 缺少 {stage_k} 道中路线")
+
+        # 2) 商店清晰分组（shop_groups）+ 预算透明（budget_summary）+ 降噪 HUD 不标「跳过」杂件
+        shop_items = [
+            {"slot_label": "货位1", "kind": "extra_item", "id": "black-king-bar", "name": "黑皇杖", "price": 2000, "box": [200, 200, 80, 60]},
+            {"slot_label": "货位2", "kind": "material", "id": "ring-of-regen", "name": "回复戒指", "price": 200, "box": [320, 200, 80, 60]},
+            {"slot_label": "货位3", "kind": "extra_item", "id": "daedalus", "name": "代达罗斯之殇", "price": 4500, "box": [440, 200, 80, 60]},
+        ]
+        sev = self.engine.evaluate_shop(
+            shop_items=shop_items,
+            my_hero_id="sniper",
+            ally_hero_ids=["sniper", "axe", "crystal_maiden", "kunkka"],
+            difficulty="jester",
+            current_gold=3000,
+            act=2,
+        )
+        self.assertIn("shop_groups", sev)
+        self.assertIn("budget_summary", sev)
+        self.assertEqual(sev["budget_summary"]["buyback_reserve"], sev["strict_buyback"])
+        pl = build_hud_payload_from_scan({"shop_items": shop_items, "shop_signals": {}, "shop_eval": sev})
+        self.assertIsNotNone(pl)
+        self.assertIn("[🛒 商店", pl["banner"]["title"])
+        self.assertFalse(any(m["style"] == "muted_skip" for m in pl["markers"]), "商店原位不应再贴杂乱的跳过标")
+
+        # 3) 左侧常驻「道中构筑面板」成功渲染（含核心装 + 纪念品 + 强化 + 道中要点）
+        from advisor.hud_overlay import render_left_antique_canvas
+        lp = self.engine.build_left_antique_panel("dawnbreaker", ["dawnbreaker"], act=2)
+        self.assertTrue(lp.get("core_items"))
+        self.assertTrue(lp.get("mid_run_tip"))
+        img_left = render_left_antique_canvas(lp, screen_h=1080)
+        self.assertEqual(img_left.mode, "RGBA")
+        self.assertGreater(img_left.height, 260)
+
+        # 4) 右侧核心合成树锁定不随商店货架刷新而乱跳！
+        shelf_a = [{"slot_label": "货位1", "kind": "extra_item", "id": "shivas-guard", "name": "希瓦的守护", "price": 4500, "box": [200, 200, 80, 60]}]
+        shelf_b = [{"slot_label": "货位1", "kind": "extra_item", "id": "bloodstone", "name": "血精石", "price": 4400, "box": [200, 200, 80, 60]}]
+        sev_a = self.engine.evaluate_shop(shop_items=shelf_a, my_hero_id="sniper", ally_hero_ids=["sniper"], current_gold=3000, act=2)
+        sev_b = self.engine.evaluate_shop(shop_items=shelf_b, my_hero_id="sniper", ally_hero_ids=["sniper"], current_gold=3000, act=2)
+        ids_a = [t["id"] for t in sev_a["crafting_trees"]]
+        ids_b = [t["id"] for t in sev_b["crafting_trees"]]
+        self.assertEqual(ids_a, ids_b, f"右侧推荐核心装不应随商店货架变化而乱跳: {ids_a} vs {ids_b}")
+
+        # 5) 深度强化认知：强化升级器/增幅器/复制器高分，邪异-移速避坑，物理核-智力安全可接
+        aug_cands = [
+            {"slot_label": "左卡", "kind": "augment", "id": "item_dark_carnival_socket_tool_upgrade", "name": "强化升级器"},
+            {"slot_label": "中卡", "kind": "augment", "id": "item_dark_carnival_affix_eldritch_move_speed", "name": "邪异 · 移动速度"},
+            {"slot_label": "右卡", "kind": "augment", "id": "item_dark_carnival_affix_eldritch_intellect", "name": "邪异 · 智力"},
+        ]
+        cev = self.engine.evaluate_choices(candidates=aug_cands, my_hero_id="sniper", ally_hero_ids=["sniper"], difficulty="jester", act=2)
+        by_id = {c["id"]: c for c in cev["choices"]}
+        self.assertGreaterEqual(by_id["item_dark_carnival_socket_tool_upgrade"]["score"], 92.0)
+        self.assertLessEqual(by_id["item_dark_carnival_affix_eldritch_move_speed"]["score"], 35.0, "-移速邪异必须判为避坑")
+        self.assertGreaterEqual(by_id["item_dark_carnival_affix_eldritch_intellect"]["score"], 72.0, "物理核-智力邪异应判为安全可接")
+
+    def test_24_first_souvenir_route_lock(self) -> None:
+        """验证首件纪念品定路线：选完第1件纪念品后，后续核心装备、右侧固定树、强化、协同纪念品、左侧面板全围绕其构筑。"""
+        # 1) 狙击手拿「训练瞄准镜」→ 锁定「大招暗杀流」（玲珑心核心）
+        a_scope = self.engine.analyze("sniper", ["sniper"], owned_souvenirs=["item_dark_carnival_relic_training_scope"])
+        hp_scope = a_scope["hero_build_profile"]
+        self.assertIsNotNone(hp_scope["active_souvenir_route"])
+        self.assertEqual(hp_scope["active_souvenir_route"]["route_name"], "大招暗杀流")
+        self.assertEqual(hp_scope["core_items"][0]["id"], "octarine-core")
+        sev_scope = self.engine.evaluate_shop(
+            shop_items=[{"slot_label": "货位1", "kind": "extra_item", "id": "octarine-core", "name": "玲珑心", "price": 3000}],
+            my_hero_id="sniper", ally_hero_ids=["sniper"],
+            owned_souvenirs=["item_dark_carnival_relic_training_scope"], current_gold=4000, act=2,
+        )
+        self.assertEqual(sev_scope["crafting_trees"][0]["id"], "octarine-core")
+
+        # 2) 同英雄狙击手拿「弹鼓」→ 锁定「极速平A机枪流」（雷锤/大炮核心）
+        a_drum = self.engine.analyze("sniper", ["sniper"], owned_souvenirs=["item_dark_carnival_relic_drum_magazine"])
+        hp_drum = a_drum["hero_build_profile"]
+        self.assertEqual(hp_drum["active_souvenir_route"]["route_name"], "极速平A机枪流")
+        self.assertEqual(hp_drum["core_items"][0]["id"], "mjollnir")
+        sev_drum = self.engine.evaluate_shop(
+            shop_items=[{"slot_label": "货位1", "kind": "extra_item", "id": "mjollnir", "name": "雷神之锤", "price": 3000}],
+            my_hero_id="sniper", ally_hero_ids=["sniper"],
+            owned_souvenirs=["item_dark_carnival_relic_drum_magazine"], current_gold=4000, act=2,
+        )
+        self.assertEqual(sev_drum["crafting_trees"][0]["id"], "mjollnir")
+
+        # 3) 巨魔拿「戏法短斧」→ 锁定「0CD呼啦圈飞斧流」（玲珑心核心）
+        a_troll = self.engine.analyze("troll_warlord", ["troll_warlord"], owned_souvenirs=["item_dark_carnival_relic_trick_hatchets"])
+        self.assertEqual(a_troll["hero_build_profile"]["active_souvenir_route"]["route_name"], "0CD呼啦圈飞斧流")
+        self.assertEqual(a_troll["hero_build_profile"]["core_items"][0]["id"], "octarine-core")
+
+        # 4) 左侧常驻面板同步展示已定路线名，且开局未选时提供快捷首件列表
+        lp = self.engine.build_left_antique_panel("sniper", ["sniper"], owned_souvenirs=["item_dark_carnival_relic_training_scope"])
+        self.assertEqual(lp["route_short"], "大招暗杀流")
+        self.assertGreaterEqual(len(hp_scope["starter_souvenirs"]), 4)
 
 
 if __name__ == "__main__":

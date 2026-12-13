@@ -134,7 +134,7 @@ function connectEvents() {
 function updateLeftHudToggleBtn() {
   const b = $("btnToggleLeftHud");
   if (!b) return;
-  b.textContent = state.leftHudEnabled ? "🏺 左古董:开" : "🏺 左古董:关";
+  b.textContent = state.leftHudEnabled ? "🧭 道中构筑:开" : "🧭 道中构筑:关";
   b.className = state.leftHudEnabled ? "btn btn-gold pill-hide" : "btn btn-ghost pill-hide";
 }
 
@@ -547,6 +547,149 @@ function renderAllStages(a) {
     .map((b) => `<span class="role-chip ${b.ok ? "" : "miss"}">${b.label} ${b.ok ? "✓" : "缺"}</span>`)
     .join("");
 
+  // 本英雄四位一体通关配装与道中总览（全 31 位英雄覆盖：核心常规装 + 纪念品 + 强化 + 四阶段道中）
+  const hp = a.hero_build_profile || null;
+
+  // ---------- R0 首件纪念品一键定路线条 ----------
+  const fsvBar = $("firstSouvenirBar");
+  if (fsvBar && hp) {
+    fsvBar.classList.remove("hidden");
+    const activeRt = hp.active_souvenir_route || null;
+    if (activeRt) {
+      fsvBar.className = "first-sv-bar locked";
+      fsvBar.innerHTML = `
+        <div class="fsv-locked-left">
+          ${activeRt.anchor_souvenir_icon ? `<img class="fsv-ico" src="${activeRt.anchor_souvenir_icon}" alt="" />` : ""}
+          <span class="fsv-badge">🎯 已定路线</span>
+          <b class="fsv-rt-name">${activeRt.route_name}</b>
+          <span class="fsv-sub">以「${activeRt.anchor_souvenir_name}」为核心 · 装备/强化/饰品/右侧合成树已全围绕构筑</span>
+        </div>
+        <button id="btnResetAnchorSv" class="btn btn-xs btn-ghost">↺ 换首件</button>
+      `;
+      const rstBtn = $("btnResetAnchorSv");
+      if (rstBtn) {
+        rstBtn.onclick = () => {
+          state.ownedSouvenirs.delete(activeRt.anchor_souvenir_id);
+          runAnalysis();
+          showToast("已解除首件路线锁定，请点选本局第 1 件纪念品", "info");
+        };
+      }
+    } else {
+      fsvBar.className = "first-sv-bar";
+      const opts = hp.starter_souvenirs || [];
+      const chipsHtml = opts
+        .map(
+          (s) => `
+          <button class="fsv-pick-btn ${s.is_exclusive ? "excl" : ""}" data-sv-id="${s.id}" title="${s.summary || ""}">
+            ${s.icon_url ? `<img class="fsv-ico-sm" src="${s.icon_url}" alt="" />` : ""}
+            <span>${s.name_zh}</span>
+            <em class="fsv-hint">${s.route_hint}</em>
+          </button>`
+        )
+        .join("");
+      fsvBar.innerHTML = `
+        <div class="fsv-prompt">🧭 <b>选完第 1 件纪念品？点一下锁定本局路线：</b></div>
+        <div class="fsv-opts-row">${chipsHtml}</div>
+      `;
+      fsvBar.querySelectorAll(".fsv-pick-btn").forEach((btn) => {
+        btn.onclick = () => {
+          const sid = btn.dataset.svId || "";
+          if (!sid) return;
+          // 将该首件纪念品放到 ownedSouvenirs 首位作为定路线锚点
+          const rest = Array.from(state.ownedSouvenirs).filter((x) => x !== sid);
+          state.ownedSouvenirs = new Set([sid, ...rest]);
+          runAnalysis();
+          showToast("🎯 已按首件纪念品锁定路线！后续装备/强化/饰品与右侧合成树已同步切换", "success");
+        };
+      });
+    }
+  } else if (fsvBar) {
+    fsvBar.classList.add("hidden");
+  }
+
+  const hpCard = $("heroProfileCard");
+  if (hp && hpCard) {
+    hpCard.classList.remove("hidden");
+    const coreItemsHtml = (hp.core_items || [])
+      .map(
+        (it) => `
+        <div class="hp-item ${it.owned ? "owned" : ""}" title="${it.reason || ""}">
+          ${it.icon_url ? `<img class="hp-ico" src="${it.icon_url}" alt="" />` : ""}
+          <div class="hp-it-txt">
+            <div class="hp-it-nm">${it.owned ? "✓ " : ""}${it.name_zh}</div>
+            <div class="hp-it-sub">${it.reason || ""}</div>
+          </div>
+        </div>`
+      )
+      .join("");
+    const optAqHtml = (hp.optional_antiques || [])
+      .map((aq) => `<span class="hp-aq-chip">${aq.owned ? "✓" : ""}${aq.name_zh}</span>`)
+      .join("");
+    const svExcl = ((hp.core_souvenirs || {}).exclusive || [])
+      .map((s) => `<span class="hp-sv-chip excl ${s.owned ? "owned" : ""}" title="${s.summary || ""}">${s.icon_url ? `<img src="${s.icon_url}" alt="" />` : ""}${s.owned ? "✓ " : "专·"}${s.name_zh}</span>`)
+      .join("");
+    const svShared = ((hp.core_souvenirs || {}).shared || [])
+      .map((s) => `<span class="hp-sv-chip ${s.owned ? "owned" : ""}" title="${s.summary || ""}">${s.icon_url ? `<img src="${s.icon_url}" alt="" />` : ""}${s.owned ? "✓ " : ""}${s.name_zh}</span>`)
+      .join("");
+    const svAvoid = ((hp.core_souvenirs || {}).avoid || [])
+      .map((t) => `<span class="hp-avoid-chip">✕ ${t}</span>`)
+      .join("");
+    const augSkills = ((hp.core_augments || {}).skills || [])
+      .map((ag) => `<span class="hp-aug-chip" title="${ag.description || ""}">⚡ ${ag.name}</span>`)
+      .join("");
+    const plan = hp.mid_run_plan || {};
+    $("heroProfileBody").innerHTML = `
+      <div class="hp-arch">${hp.archetype || ""}</div>
+      <div class="hp-grid">
+        <div class="hp-box">
+          <div class="hp-box-title">① 核心装备（常规大件为主）</div>
+          <div class="hp-items-list">${coreItemsHtml}</div>
+          ${optAqHtml ? `<div class="hp-opt-aq"><span class="hp-muted">🏺 古董(非必需·顺手可合)：</span>${optAqHtml}</div>` : ""}
+        </div>
+        <div class="hp-box">
+          <div class="hp-box-title">② 核心纪念品 / 饰品</div>
+          <div class="hp-chips-wrap">${svExcl}${svShared}</div>
+          ${svAvoid ? `<div class="hp-avoid-row"><span class="hp-muted">避坑：</span>${svAvoid}</div>` : ""}
+          <div class="hp-box-title" style="margin-top:8px;">③ 核心强化 · 插槽载体与摆位机制</div>
+          <div class="hp-chips-wrap">${augSkills}</div>
+          <div class="hp-tip-line">💡 ${(hp.core_augments || {}).general_tip || ""}</div>
+          ${(hp.core_augments || {}).eldritch_safe ? `<div class="hp-tip-line muted">🟣 邪异取舍(背包也生效)：${hp.core_augments.eldritch_safe}</div>` : ""}
+          ${(hp.win_pillars && hp.win_pillars.augment_deep_guide) ? `
+          <details class="hp-aug-deep">
+            <summary>📖 强化插槽深度铁律（多孔载体 / 增幅器摆位 / 7阶稀有度）</summary>
+            <div class="hp-tip-line">${hp.win_pillars.augment_deep_guide.socket_rule}</div>
+            <div class="hp-tip-line muted">🔌 高孔载体：${hp.win_pillars.augment_deep_guide.high_socket_items}</div>
+            <div class="hp-tip-line muted">⬆ 稀有度：${hp.win_pillars.augment_deep_guide.rarity_ladder}</div>
+            ${(hp.win_pillars.augment_deep_guide.placement_rules || []).map((r) => `<div class="hp-tip-line">${r}</div>`).join("")}
+          </details>` : ""}
+        </div>
+      </div>
+      <div class="hp-midrun-grid">
+        <div class="hp-stage-pill"><b>一幕(R0-4)</b><span>${plan.act1 || ""}</span></div>
+        <div class="hp-stage-pill"><b>二幕(R5-9)</b><span>${plan.act2 || ""}</span></div>
+        <div class="hp-stage-pill"><b>三幕(R10-13)</b><span>${plan.act3 || ""}</span></div>
+        <div class="hp-stage-pill boss"><b>终局王(R14-15)</b><span>${plan.boss || ""}</span></div>
+      </div>
+    `;
+
+    // 同步注入到 ①一阶段 / ②二阶段 / ③终局王 顶部，道中切页一目了然
+    const setMidTip = (elId, label, text) => {
+      const el = $(elId);
+      if (!el) return;
+      if (text) {
+        el.classList.remove("hidden");
+        el.innerHTML = `<b>${label}</b> ${text}`;
+      } else {
+        el.classList.add("hidden");
+      }
+    };
+    setMidTip("act1MidRunTip", "🧭 一幕道中要点：", plan.act1 || "");
+    setMidTip("act2MidRunTip", "🧭 二幕道中要点：", plan.act2 || "");
+    setMidTip("act3MidRunTip", "🧭 三幕 & 终局要点：", [plan.act3, plan.boss].filter(Boolean).join(" ｜ "));
+  } else if (hpCard) {
+    hpCard.classList.add("hidden");
+  }
+
   // 局前特殊配装抉择（迷乱图鉴精选）
   const sbInfo = a.special_builds || {};
   const sbOpts = sbInfo.options || [];
@@ -851,34 +994,83 @@ function renderShopEvaluation(shop) {
   $("shopFreeRerollInput").value = String(shop.free_rerolls);
   $("shopRerollCostInput").value = String(shop.reroll_cost);
 
+  const bud = shop.budget_summary || {};
+  const spendable = bud.spendable != null ? bud.spendable : Math.max(0, (shop.current_gold || 0) - (shop.strict_buyback || 0));
+  const budBar = $("shopBudgetBar");
+  if (budBar) {
+    budBar.classList.remove("hidden");
+    budBar.innerHTML = `
+      <span class="sbud-pill">💰 当前 <b>${shop.current_gold}</b> 金</span>
+      <span class="sbud-pill ${bud.need_buyback_guard ? "warn" : ""}">🛡 买命预留 <b>${shop.strict_buyback}</b> 金</span>
+      <span class="sbud-pill good">✅ 可自由花 <b>${spendable}</b> 金</span>
+      <span class="sbud-pill">❤ 剩命 <b>${bud.lives_left ?? state.livesLeft}</b></span>
+    `;
+  }
+
   const vd = shop.reroll_decision || {};
   const strip = $("shopVerdictCompact");
   strip.className = `verdict-strip tone-${vd.tone || "mid"}`;
-  strip.textContent = `${vd.headline || "--"}（余 ${shop.gold_after_buy} 金 / 买命线 ${shop.strict_buyback} 金）`;
+  strip.textContent = `${vd.headline || "--"}（买后余 ${shop.gold_after_buy} 金）`;
 
-  const grid = $("shopItemsGrid");
-  grid.innerHTML = "";
-  (shop.items || []).forEach((it) => {
-    const t0 = (it.craft_targets || [])[0]?.name_zh;
-    const sub = `${it.price}金 · ${t0 ? `→${t0}` : it.action_tag.replace(/^[^\u4e00-\u9fa5]+/, "").slice(0, 6)}`;
-    grid.appendChild(
-      makeIconCard(it, {
-        star: it.action_code === "must_buy" || it.action_code === "good_buy",
-        skip: it.action_code === "skip",
-        owned: it.kind === "material" && state.ownedMaterials.has(it.id),
-        sub,
-        tooltip: (it.reasons || []).join("；"),
-        onClick: () => {
-          if (it.kind === "material" && !state.ownedMaterials.has(it.id)) {
-            state.ownedMaterials.add(it.id);
-            state.shopGold = Math.max(0, state.shopGold - it.price);
-            runAnalysis();
-            evaluateShopShelf(state.currentShopItems);
-          }
-        },
-      })
-    );
-  });
+  const wrap = $("shopItemsGrid");
+  wrap.innerHTML = "";
+  const groups = shop.shop_groups || null;
+
+  const _appendCards = (container, list) => {
+    list.forEach((it) => {
+      const t0 = (it.craft_targets || [])[0]?.name_zh;
+      const cleanTag = (it.action_tag || "").replace(/^[^\u4e00-\u9fa5]+/, "").slice(0, 7);
+      const sub = `${it.price}金 · ${t0 ? `→${t0}` : cleanTag}`;
+      container.appendChild(
+        makeIconCard(it, {
+          star: it.action_code === "must_buy" || it.action_code === "good_buy",
+          skip: it.action_code === "skip",
+          owned: it.kind === "material" && state.ownedMaterials.has(it.id),
+          sub,
+          tooltip: (it.reasons || []).join("；"),
+          onClick: () => {
+            if (it.kind === "material" && !state.ownedMaterials.has(it.id)) {
+              state.ownedMaterials.add(it.id);
+              state.shopGold = Math.max(0, state.shopGold - it.price);
+              runAnalysis();
+              evaluateShopShelf(state.currentShopItems);
+            }
+          },
+        })
+      );
+    });
+  };
+
+  if (groups) {
+    const sections = [
+      { key: "must_buy_now", title: "🌟 本店必买（核心装 / 强化工具 / 特惠饰品）", cls: "grp-core", collapsed: false },
+      { key: "pin_or_save", title: "📌 差钱极品（建议钉住或存钱，注意买命线）", cls: "grp-pin", collapsed: false },
+      { key: "optional_antiques", title: "🏺 顺手古董（非必需，有余钱再合）", cls: "grp-aq", collapsed: false },
+      { key: "skip_or_low", title: "⏭ 跳过 / 过渡（点击展开）", cls: "grp-skip", collapsed: true },
+    ];
+    sections.forEach((sec) => {
+      const items = groups[sec.key] || [];
+      if (!items.length) return;
+      if (sec.collapsed) {
+        const det = document.createElement("details");
+        det.className = `shop-grp ${sec.cls}`;
+        det.innerHTML = `<summary class="shop-grp-head">${sec.title} (${items.length})</summary><div class="icon-cards-grid"></div>`;
+        _appendCards(det.querySelector(".icon-cards-grid"), items);
+        wrap.appendChild(det);
+      } else {
+        const box = document.createElement("div");
+        box.className = `shop-grp ${sec.cls}`;
+        box.innerHTML = `<div class="shop-grp-head">${sec.title} (${items.length})</div><div class="icon-cards-grid"></div>`;
+        _appendCards(box.querySelector(".icon-cards-grid"), items);
+        wrap.appendChild(box);
+      }
+    });
+  } else {
+    const fallbackGrid = document.createElement("div");
+    fallbackGrid.className = "icon-cards-grid";
+    _appendCards(fallbackGrid, shop.items || []);
+    wrap.appendChild(fallbackGrid);
+  }
 }
 
 async function evaluateCandidates(candidates) {

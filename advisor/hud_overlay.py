@@ -927,86 +927,82 @@ def build_hud_payload_from_scan(scan: Dict[str, Any]) -> Optional[Dict[str, Any]
     tree_panel: Optional[Dict[str, Any]] = None
     watch_close = False
 
-    # 1) 商店货架原位极简星标 + 刷新按钮提示
+    # 1) 商店货架原位极简星标（铁律：不要的装备绝不标记！只标「立刻买」金星 + 「极品差钱可钉住」蓝标）
     shop_eval = scan.get("shop_eval")
     shop_raw = scan.get("shop_items") or []
     if shop_eval and shop_raw:
         watch_close = True
         raw_by_slot = {it.get("slot_label"): it for it in shop_raw}
+        cur_gold = int(shop_eval.get("current_gold") or 0)
+        strict_bb = int(shop_eval.get("strict_buyback") or 0)
+        rec_buy_names = set(shop_eval.get("recommended_buy_names") or [])
+
         for idx, ev_item in enumerate(shop_eval.get("items") or []):
             raw_it = raw_by_slot.get(ev_item.get("slot_label")) or (shop_raw[idx] if idx < len(shop_raw) else None)
             if not raw_it or not raw_it.get("box"):
                 continue
             anchor_boxes.append(raw_it["box"])
-            # 装备栏已拥有的装备不再在商店界面打任何标记（保持画面干净）
+            # 已拥有装备不打任何标记
             if ev_item.get("already_owned") or ev_item.get("action_code") == "already_owned":
                 continue
-            code = ev_item.get("action_code", "optional")
+
+            code = ev_item.get("action_code", "skip")
+            sc_val = float(ev_item.get("score", 0.0))
+            price_v = int(ev_item.get("price") or 0)
             targets = ev_item.get("craft_targets") or []
-            t_str = f"→{targets[0]['name_zh']}" if targets else ""
-            is_rush = bool(ev_item.get("is_antique_rush"))
-            rush_tier = str(ev_item.get("rush_tier") or "none")
-            rush_badge = str(ev_item.get("rush_badge") or "")
+            t_str = f"→{targets[0]['name_zh'][:4]}" if targets else ""
+            is_aq = bool(ev_item.get("is_antique_rush")) or ev_item.get("kind") == "antique"
             item_badge = str(ev_item.get("item_badge") or "")
+            kind_it = str(ev_item.get("kind") or "")
+            in_rec_buys = ev_item.get("name_zh") in rec_buy_names
 
-            if is_rush:
-                if code == "must_buy" or (code == "good_buy" and rush_tier == "rush_core"):
-                    style, label = "star_gold", rush_badge or f"冲古董{t_str}"
-                elif code == "good_buy":
-                    style, label = "star_green", rush_badge or f"古董{t_str}"
-                elif code in ("caution_buy", "hold_buyback"):
-                    style, label = "warn_red", "古董·留买命"
-                elif code == "cant_afford":
-                    style, label = "info_blue", f"古董差钱{t_str[:5]}"
+            # 绝对洁癖：只标真正要买的（must_buy / 推荐买清单）或顶级核心差钱可钉住（score>=78），其余一律不标！
+            if code == "must_buy" or (code == "good_buy" and in_rec_buys and sc_val >= 72.0):
+                if kind_it == "souvenir":
+                    label = "★ 买·特惠饰品"
+                elif kind_it == "augment":
+                    clean_b = item_badge.replace("★ ", "").strip()
+                    label = f"★ 买·{clean_b[:6]}" if clean_b else "★ 买·核心强化"
+                elif is_aq:
+                    label = f"★ 买·古董{t_str}" if t_str else "★ 买·古董"
+                elif targets:
+                    label = f"★ 买·合{t_str}"
                 else:
-                    style, label = "info_blue", rush_badge or f"古董{t_str}"
-            elif code == "must_buy":
-                style, label = "star_gold", item_badge or f"必买{t_str}"
-            elif code == "good_buy":
-                style, label = "star_green", item_badge or f"推荐{t_str}"
-            elif code in ("caution_buy", "hold_buyback"):
-                style, label = "warn_red", "留买命"
-            elif code == "cant_afford" and float(ev_item.get("score", 0)) >= 76:
-                style, label = "info_blue", (item_badge[:2] + "差钱") if item_badge else "核心差钱"
-            elif code == "optional":
-                style, label = "info_blue", "过渡"
-            else:
-                style, label = "muted_skip", "跳过"
-
-            markers.append({"box": raw_it["box"], "style": style, "label": label, "layout": "shop_icon"})
+                    label = f"★ 买·{ev_item.get('name_zh', '')[:4]}"
+                style = "star_gold" if (code == "must_buy" and not is_aq) else "star_green"
+                markers.append({"box": raw_it["box"], "style": style, "label": label, "layout": "shop_icon"})
+            elif code == "cant_afford" and sc_val >= 78.0 and not is_aq:
+                diff_g = max(1, price_v - cur_gold)
+                markers.append({"box": raw_it["box"], "style": "info_blue", "label": f"📌 钉住(差{diff_g})", "layout": "shop_icon"})
+            # 其他所有不买的装备（skip / optional / 破买命线 / 普通差钱 / 低分古董）彻底不标！
 
         vd = shop_eval.get("reroll_decision") or {}
         reroll_box = (scan.get("shop_signals") or {}).get("reroll_box")
         if reroll_box:
             anchor_boxes.append(reroll_box)
             dec = vd.get("decision", "")
+            # 刷新按钮也只在「应该刷」时提示，不该刷时不贴灰框！
             if dec in ("reroll_free", "buy_then_free_reroll"):
-                r_style, r_lbl = "star_green", "免费刷"
+                markers.append({"box": reroll_box, "style": "star_green", "label": "★ 免费刷", "layout": "reroll_btn"})
             elif dec == "reroll_yes":
-                r_style, r_lbl = "star_gold", "建议刷"
-            elif dec == "hold_buyback":
-                r_style, r_lbl = "warn_red", "别刷"
-            elif dec == "buy_first":
-                r_style, r_lbl = "info_blue", "先买"
-            else:
-                r_style, r_lbl = "muted_skip", "不刷"
-            markers.append({"box": reroll_box, "style": r_style, "label": r_lbl, "layout": "reroll_btn"})
+                markers.append({"box": reroll_box, "style": "star_gold", "label": "★ 建议刷", "layout": "reroll_btn"})
 
         dec = vd.get("decision", "")
         buy_short = "、".join((shop_eval.get("recommended_buy_names") or [])[:2])
         if dec in ("buy_first", "buy_then_free_reroll") and buy_short:
-            b_title = f"先买「{buy_short}」" + (" → 再免费刷" if dec == "buy_then_free_reroll" else " · 暂不刷")
+            tail = " → 再免费刷" if dec == "buy_then_free_reroll" else " ｜ 不刷新"
+            b_title = f"[🛒 商店 · {cur_gold}金] 立刻买：{buy_short}{tail}"
         elif dec == "reroll_free":
-            b_title = "货架偏弱 → 立刻免费刷新"
+            b_title = f"[🛒 商店 · {cur_gold}金] 无必买件 → 立刻免费刷"
         elif dec == "reroll_yes":
-            b_title = f"建议花 {shop_eval['reroll_cost']} 金刷 1 次"
+            b_title = f"[🛒 商店 · {cur_gold}金] 无必买件 → 可花 {shop_eval['reroll_cost']} 金刷 1 次"
         elif dec == "hold_buyback":
-            b_title = f"别刷！留 {shop_eval['strict_buyback']} 金买命"
+            b_title = f"[🛒 商店 · {cur_gold}金] 留 {strict_bb} 金买命 · 本轮不买不刷"
         else:
-            b_title = "不建议刷 · 留钱攒大件"
+            b_title = f"[🛒 商店 · {cur_gold}金] 本轮无必买 · 存钱不刷"
 
         sit = shop_eval.get("situation") or {}
-        sit_prefix = "⚠ 残命！ " if sit.get("tone") == "warn" else ""
+        sit_prefix = "⚠残命 " if sit.get("tone") == "warn" else ""
         banner = {"tone": "warn" if sit.get("tone") == "warn" else vd.get("tone", "gold"), "title": f"{sit_prefix}{b_title}"}
 
         ctrees = shop_eval.get("crafting_trees") or []
@@ -1014,18 +1010,26 @@ def build_hud_payload_from_scan(scan: Dict[str, Any]) -> Optional[Dict[str, Any]
             hero_nm = shop_eval.get("my_hero_name") or ""
             route_short = (shop_eval.get("active_route_zh") or "").split("/")[0].strip()
             tree_panel = {
-                "title": f"核心合成树 · {hero_nm}" + (f"({route_short})" if route_short else ""),
+                "title": f"固定核心出装 · {hero_nm}" + (f"({route_short})" if route_short else ""),
                 "strategy_line": shop_eval.get("tree_strategy_line") or "",
                 "strategy_tone": sit.get("tone", "good"),
                 "trees": ctrees,
             }
 
-    # 2) 三选一卡片原位极简星标
+    # 2) 三选一卡片原位极简星标（铁律：只标首选「★ 选它」，仅分差<=6且A级以上才给极简备选，不选的卡绝不贴灰框！）
     elif scan.get("choice_eval") and (scan.get("pick_cards") or []):
         watch_close = True
         ch_eval = scan["choice_eval"]
         raw_cards = scan["pick_cards"]
-        for idx, ch in enumerate(ch_eval.get("choices") or []):
+        scene_t = str(scan.get("scene_type") or "")
+        if scene_t == "souvenir_pick" or any(c.get("kind") in ("souvenir", "souvenir_augment", "souvenir_upgrade_pack") for c in raw_cards):
+            mode_badge = "[🎖 选纪念品] "
+        else:
+            mode_badge = "[⚡ 选强化] "
+
+        choices_list = ch_eval.get("choices") or []
+        best_score = max((float(c.get("score", 0.0)) for c in choices_list), default=0.0)
+        for idx, ch in enumerate(choices_list):
             raw_c = raw_cards[idx] if idx < len(raw_cards) else None
             if not raw_c or not raw_c.get("box"):
                 continue
@@ -1033,28 +1037,24 @@ def build_hud_payload_from_scan(scan: Dict[str, Any]) -> Optional[Dict[str, Any]
             grade = ch.get("grade", "B")
             sc = int(round(ch.get("score", 50)))
             if ch.get("is_best"):
-                style, label = "star_gold", f"★ 选它 · {grade}({sc})"
-            elif grade in ("S", "A"):
-                style, label = "star_green", f"次选 · {grade}({sc})"
-            elif grade == "B":
-                style, label = "info_blue", f"可用 · {grade}({sc})"
-            else:
-                style, label = "muted_skip", f"跳过 · {grade}"
-            markers.append({"box": raw_c["box"], "style": style, "label": label, "layout": "card"})
+                markers.append({"box": raw_c["box"], "style": "star_gold", "label": f"★ 选它 · {grade}({sc})", "layout": "card"})
+            elif grade in ("S", "A") and (best_score - float(ch.get("score", 0.0))) <= 6.0:
+                markers.append({"box": raw_c["box"], "style": "star_green", "label": f"备选 · {grade}({sc})", "layout": "card"})
+            # 其余不选的卡彻底不标！
 
         conv = ch_eval.get("convergence") or {}
         sit = ch_eval.get("situation") or {}
-        stage_tag = f"[{conv.get('stage_zh', '')}] " if conv.get("stage_zh") else ""
+        stage_tag = f"({conv.get('stage_zh', '')}) " if conv.get("stage_zh") else ""
         sit_tag = f" · {sit['status_tag']}" if sit.get("tone") in ("warn", "mid") else ""
         banner = {
             "tone": "warn" if sit.get("tone") == "warn" else "gold",
-            "title": f"{stage_tag}首选：{ch_eval.get('recommended_slot', '')} · {ch_eval.get('recommended_name', '')}{sit_tag}",
+            "title": f"{mode_badge}{stage_tag}直接选：{ch_eval.get('recommended_slot', '')} · {ch_eval.get('recommended_name', '')}{sit_tag}",
         }
         ctrees = ch_eval.get("crafting_trees") or []
         if ctrees:
             hero_nm = ch_eval.get("my_hero_name") or ""
             tree_panel = {
-                "title": f"核心合成树 · {hero_nm}",
+                "title": f"固定核心出装 · {hero_nm}",
                 "strategy_line": ch_eval.get("tree_strategy_line") or "",
                 "strategy_tone": sit.get("tone", "good"),
                 "trees": ctrees,
@@ -1447,193 +1447,176 @@ class TransparentHudOverlay:
 # 左侧常驻「最适配古董」透明穿透面板（一直展示在屏幕左中空白区，右侧留给合成树）
 # ------------------------------------------------------------------
 def render_left_antique_canvas(panel_data: Dict[str, Any], screen_h: int = 1080) -> Image.Image:
-    """绘制屏幕左侧常驻「最适配古董」卡片（32-bit RGBA，紧凑窄栏不挡任务栏/商店/左下小地图）。"""
+    """绘制屏幕左侧常驻「道中核心构筑清单」面板（32-bit RGBA）：
+    强调通关三支柱（核心常规装 + 核心饰品 + 核心强化）与当前道中口诀，古董降为可选补充！
+    """
     s = max(0.95, min(1.55, float(screen_h) / 1080.0))
-    antiques = (panel_data.get("antiques") or [])[:4]
-    pw = int(round(252 * s))
+    core_items = (panel_data.get("core_items") or [])[:4]
+    antiques = (panel_data.get("antiques") or [])[:2]
+    sv_cfg = panel_data.get("core_souvenirs") or {}
+    sv_excl = (sv_cfg.get("exclusive") or [])[:2]
+    sv_shared = (sv_cfg.get("shared") or [])[:2]
+    aug_cfg = panel_data.get("core_augments") or {}
+    aug_skills = (aug_cfg.get("skills") or [])[:3]
+    mid_tip = str(panel_data.get("mid_run_tip") or "")
+    act_num = int(panel_data.get("act") or 1)
+
+    pw = int(round(268 * s))
     pad_x = int(round(9 * s))
     pad_y = int(round(8 * s))
     hdr_h = int(round(28 * s))
-    card_h = int(round(52 * s))
-    card_gap = int(round(6 * s))
-    foot_h = int(round(22 * s))
+    sec_title_h = int(round(18 * s))
+    item_row_h = int(round(32 * s))
+    item_gap = int(round(4 * s))
 
-    n_cards = max(1, len(antiques))
-    body_h = n_cards * card_h + max(0, n_cards - 1) * card_gap
-    ph = pad_y * 2 + hdr_h + body_h + int(round(7 * s)) + foot_h
+    n_items = max(1, len(core_items))
+    items_block_h = sec_title_h + n_items * item_row_h + max(0, n_items - 1) * item_gap
+    sv_block_h = sec_title_h + int(round(34 * s))
+    aug_block_h = sec_title_h + int(round(36 * s))
+    aq_block_h = int(round(22 * s)) if antiques else 0
+    tip_block_h = int(round(34 * s)) if mid_tip else int(round(20 * s))
+    ph = pad_y * 2 + hdr_h + items_block_h + sv_block_h + aug_block_h + aq_block_h + tip_block_h + int(round(20 * s))
 
     canvas = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas)
 
-    # 暗黑金边半透明面板底
     sit_warn = str(panel_data.get("situation_tone") or "") == "warn"
-    border_col = (248, 118, 108, 210) if sit_warn else (238, 196, 88, 200)
+    border_col = (248, 118, 108, 215) if sit_warn else (238, 196, 88, 205)
     draw.rounded_rectangle(
         [2, 2, pw - 2, ph - 2],
         radius=int(round(10 * s)),
-        fill=(10, 14, 22, 218),
+        fill=(10, 14, 22, 224),
         outline=border_col,
         width=max(2, int(round(1.6 * s))),
     )
 
     f_hdr = _get_font(int(round(12 * s)), bold=True)
-    f_name = _get_font(int(round(11.5 * s)), bold=True)
-    f_tag = _get_font(int(round(9.5 * s)), bold=True)
+    f_sec = _get_font(int(round(10 * s)), bold=True)
+    f_name = _get_font(int(round(11 * s)), bold=True)
+    f_tag = _get_font(int(round(9 * s)), bold=True)
     f_sub = _get_font(int(round(9.5 * s)), bold=False)
 
     ix0, ix1 = pad_x, pw - pad_x
     iw = ix1 - ix0
 
-    # 顶栏：★ 最适配古董 · 英雄名 + 右侧已检装备数
+    def _fit_text(text: str, font: Any, max_w: int) -> str:
+        t = str(text or "")
+        while len(t) > 2:
+            tb = draw.textbbox((0, 0), t, font=font)
+            if (tb[2] - tb[0]) <= max_w:
+                return t
+            t = t[:-1]
+        return t
+
+    # 顶栏：★ 英雄名·已定路线（若已选首件纪念品则直接显示路线名！） + 右侧第几幕/已检装
     y = pad_y
     hero_nm = str(panel_data.get("hero_name") or "未选英雄")
-    route_sh = str(panel_data.get("route_short") or "")
-    hdr_txt = f"★ 适配古董·{hero_nm}"
-    if route_sh and len(hero_nm) <= 4:
-        hdr_txt += f"({route_sh})"
+    sv_rt = panel_data.get("active_souvenir_route") or {}
+    rt_nm = str(sv_rt.get("route_name") or "")
+    hdr_txt = f"★ {hero_nm}·{rt_nm}" if rt_nm else f"★ 道中构筑·{hero_nm}"
     owned_cnt = int(panel_data.get("owned_count") or 0)
-    inv_txt = f"已检{owned_cnt}装" if owned_cnt > 0 else "待检装"
+    inv_txt = f"第{act_num}幕·{owned_cnt}装" if owned_cnt > 0 else f"第{act_num}幕"
     itb = draw.textbbox((0, 0), inv_txt, font=f_tag)
     inv_w = (itb[2] - itb[0]) + int(round(10 * s))
     inv_h = (itb[3] - itb[1]) + int(round(6 * s))
-    inv_fill = (18, 56, 42, 230) if owned_cnt > 0 else (30, 36, 52, 210)
-    inv_fg = (128, 248, 192, 255) if owned_cnt > 0 else (164, 178, 204, 230)
+    inv_fill = (18, 56, 42, 232) if owned_cnt > 0 else (30, 40, 62, 220)
+    inv_fg = (128, 248, 192, 255) if owned_cnt > 0 else (184, 206, 240, 240)
     draw.rounded_rectangle([ix1 - inv_w, y + 1, ix1, y + 1 + inv_h], radius=int(round(4 * s)), fill=inv_fill)
     draw.text((ix1 - inv_w + int(round(5 * s)), y + 1 + (inv_h - (itb[3] - itb[1])) // 2 - itb[1]), inv_txt, fill=inv_fg, font=f_tag)
 
-    # 左侧标题截断防撞徽章
     max_hw = max(40, iw - inv_w - int(round(6 * s)))
-    disp_hdr = hdr_txt
-    while len(disp_hdr) > 4:
-        htb = draw.textbbox((0, 0), disp_hdr, font=f_hdr)
-        if (htb[2] - htb[0]) <= max_hw:
-            break
-        disp_hdr = disp_hdr[:-1]
-    draw.text((ix0, y + int(round(2 * s))), disp_hdr, fill=(255, 224, 118, 255), font=f_hdr)
-    draw.line([(ix0, y + hdr_h - int(round(4 * s))), (ix1, y + hdr_h - int(round(4 * s)))], fill=(238, 196, 88, 85), width=1)
-
+    draw.text((ix0, y + int(round(2 * s))), _fit_text(hdr_txt, f_hdr, max_hw), fill=(255, 224, 118, 255), font=f_hdr)
+    draw.line([(ix0, y + hdr_h - int(round(4 * s))), (ix1, y + hdr_h - int(round(4 * s)))], fill=(238, 196, 88, 90), width=1)
     y += hdr_h
-    icon_w, icon_h = int(round(32 * s)), int(round(24 * s))
 
-    if not antiques:
-        draw.text((ix0, y + int(round(14 * s))), "选英雄或按 ] 识屏自动展示", fill=(168, 182, 206, 220), font=f_sub)
-        y += card_h
+    # 1) 核心常规装备（通关刚需）
+    draw.text((ix0, y), "① 核心装备（常规大件优先）", fill=(118, 204, 255, 245), font=f_sec)
+    y += sec_title_h
+    icon_w, icon_h = int(round(26 * s)), int(round(20 * s))
+    if not core_items:
+        draw.text((ix0, y + int(round(6 * s))), "选英雄或按 ] 识屏自动展示", fill=(168, 182, 206, 220), font=f_sub)
+        y += item_row_h
     else:
-        for aq in antiques:
-            c_y0, c_y1 = y, y + card_h
-            is_owned = bool(aq.get("owned"))
-            own_ing = int(aq.get("owned_ing_cnt") or 0)
-            tot_ing = int(aq.get("total_ing") or 0)
+        for it in core_items:
+            r0, r1 = y, y + item_row_h
+            is_own = bool(it.get("owned"))
+            ing_own = int(it.get("ingredients_owned") or 0)
+            ing_tot = int(it.get("ingredients_total") or 0)
+            c_bg = (16, 42, 34, 225) if is_own else ((36, 28, 14, 225) if ing_own > 0 else (18, 24, 36, 215))
+            c_out = (72, 226, 158, 200) if is_own else ((255, 204, 74, 210) if ing_own > 0 else (76, 98, 134, 150))
+            draw.rounded_rectangle([ix0, r0, ix1, r1], radius=int(round(5 * s)), fill=c_bg, outline=c_out, width=1)
 
-            if is_owned:
-                c_bg = (16, 40, 34, 222)
-                c_out = (72, 226, 158, 200)
-                accent_bar = (72, 232, 162, 240)
-            elif own_ing > 0:
-                c_bg = (36, 28, 14, 228)
-                c_out = (255, 204, 74, 225)
-                accent_bar = (255, 212, 76, 250)
-            else:
-                c_bg = (18, 24, 36, 216)
-                c_out = (84, 102, 134, 150)
-                accent_bar = (232, 188, 96, 190) if aq.get("grade") == "S" else (96, 184, 255, 190)
-
-            draw.rounded_rectangle([ix0, c_y0, ix1, c_y1], radius=int(round(6 * s)), fill=c_bg, outline=c_out, width=1)
-            draw.rounded_rectangle([ix0 + 1, c_y0 + 3, ix0 + max(3, int(round(3 * s))), c_y1 - 3], radius=2, fill=accent_bar)
-
-            # 古董官方小图标
-            ic_x = ix0 + int(round(7 * s))
-            ic_y = c_y0 + int(round(5 * s))
-            ic_img = _get_tree_icon("antique", str(aq.get("slug") or ""), icon_w, icon_h)
+            ic_x = ix0 + int(round(5 * s))
+            ic_y = r0 + (item_row_h - icon_h) // 2
+            ic_img = _get_tree_icon("extra_item", str(it.get("id") or ""), icon_w, icon_h)
             if ic_img is not None:
                 canvas.paste(ic_img, (ic_x, ic_y), ic_img)
-                draw.rectangle([ic_x, ic_y, ic_x + icon_w, ic_y + icon_h], outline=accent_bar, width=1)
             else:
-                draw.rounded_rectangle([ic_x, ic_y, ic_x + icon_w, ic_y + icon_h], radius=3, fill=(32, 40, 58, 220), outline=accent_bar, width=1)
+                draw.rounded_rectangle([ic_x, ic_y, ic_x + icon_w, ic_y + icon_h], radius=3, fill=(32, 40, 58, 220), outline=c_out, width=1)
 
-            # 第 1 行：古董名 + 评级 + 右侧状态胶囊（√已有 / 差1件 / 价格）
-            tx = ic_x + icon_w + int(round(6 * s))
-            if is_owned:
-                st_txt, st_bg, st_fg = "√ 已有", (20, 74, 52, 240), (146, 255, 204, 255)
-            elif own_ing > 0 and tot_ing > 0:
-                miss = max(1, tot_ing - own_ing)
-                st_txt, st_bg, st_fg = f"{own_ing}/{tot_ing} 差{miss}", (78, 54, 12, 245), (255, 226, 118, 255)
+            if is_own:
+                st_txt, st_bg, st_fg = "√已有", (20, 74, 52, 240), (146, 255, 204, 255)
+            elif ing_own > 0 and ing_tot > 0:
+                st_txt, st_bg, st_fg = f"{ing_own}/{ing_tot}件", (78, 54, 12, 245), (255, 226, 118, 255)
             else:
-                g_ch = str(aq.get("grade") or "A")
-                cost_v = int(aq.get("cost") or 0)
-                st_txt = f"{g_ch}·{cost_v}金" if cost_v > 0 else f"{g_ch}级"
-                st_bg = (52, 40, 14, 230) if g_ch == "S" else (24, 38, 58, 230)
-                st_fg = (255, 224, 126, 255) if g_ch == "S" else (168, 218, 255, 255)
-
+                st_txt, st_bg, st_fg = "核心", (24, 42, 68, 235), (156, 214, 255, 255)
             stb = draw.textbbox((0, 0), st_txt, font=f_tag)
             st_w = (stb[2] - stb[0]) + int(round(8 * s))
-            st_h = (stb[3] - stb[1]) + int(round(5 * s))
-            st_x = ix1 - st_w - int(round(5 * s))
-            st_y = c_y0 + int(round(5 * s))
+            st_h = (stb[3] - stb[1]) + int(round(4 * s))
+            st_x = ix1 - st_w - int(round(4 * s))
+            st_y = r0 + (item_row_h - st_h) // 2
             draw.rounded_rectangle([st_x, st_y, st_x + st_w, st_y + st_h], radius=int(round(4 * s)), fill=st_bg)
             draw.text((st_x + int(round(4 * s)), st_y + (st_h - (stb[3] - stb[1])) // 2 - stb[1]), st_txt, fill=st_fg, font=f_tag)
 
-            nm = str(aq.get("name_zh") or aq.get("slug") or "")
+            tx = ic_x + icon_w + int(round(5 * s))
             max_nw = max(32, st_x - tx - int(round(4 * s)))
-            disp_nm = nm
-            while len(disp_nm) > 2:
-                ntb = draw.textbbox((0, 0), disp_nm, font=f_name)
-                if (ntb[2] - ntb[0]) <= max_nw:
-                    break
-                disp_nm = disp_nm[:-1]
-            if disp_nm != nm:
-                disp_nm += "…"
-            nm_col = (148, 248, 200, 255) if is_owned else (255, 244, 214, 255)
-            draw.text((tx, c_y0 + int(round(5 * s))), disp_nm, fill=nm_col, font=f_name)
+            nm_col = (148, 248, 200, 255) if is_own else (246, 244, 236, 255)
+            draw.text((tx, r0 + int(round(3 * s))), _fit_text(it.get("name_zh", ""), f_name, max_nw), fill=nm_col, font=f_name)
+            rsn = _fit_text(it.get("reason", ""), f_sub, max_nw)
+            draw.text((tx, r0 + int(round(17 * s))), rsn, fill=(166, 182, 208, 228), font=f_sub)
+            y += item_row_h + item_gap
 
-            # 第 2 行：合成配方散件（已拥有的散件用翡翠绿 √ 标出，缺失件亮白/浅金）
-            ings = aq.get("ingredients") or []
-            ry = c_y0 + int(round(32 * s))
-            cx = ix0 + int(round(7 * s))
-            if is_owned:
-                rsn = str(aq.get("reason_short") or "核心古董已成型")
-                draw.text((cx, ry), f"已成型 · {rsn[:16]}", fill=(132, 224, 184, 235), font=f_sub)
-            elif ings:
-                pref = "合:"
-                ptb = draw.textbbox((0, 0), pref, font=f_sub)
-                draw.text((cx, ry), pref, fill=(154, 168, 192, 225), font=f_sub)
-                cx += (ptb[2] - ptb[0]) + int(round(3 * s))
-                for idx_i, ing in enumerate(ings[:3]):
-                    if idx_i > 0:
-                        plus_tb = draw.textbbox((0, 0), "+", font=f_sub)
-                        if cx + (plus_tb[2] - plus_tb[0]) > ix1 - int(round(12 * s)):
-                            break
-                        draw.text((cx, ry), "+", fill=(138, 152, 178, 210), font=f_sub)
-                        cx += (plus_tb[2] - plus_tb[0]) + int(round(2 * s))
-                    inm = str(ing.get("name_zh") or "")
-                    if len(inm) > 5:
-                        inm = inm[:5]
-                    tok = f"√{inm}" if ing.get("owned") else inm
-                    ttb = draw.textbbox((0, 0), tok, font=f_sub)
-                    if cx + (ttb[2] - ttb[0]) > ix1 - int(round(4 * s)):
-                        break
-                    tcol = (118, 246, 188, 255) if ing.get("owned") else (228, 234, 246, 245)
-                    draw.text((cx, ry), tok, fill=tcol, font=f_sub)
-                    cx += (ttb[2] - ttb[0]) + int(round(2 * s))
-            else:
-                rsn = str(aq.get("reason_short") or "")
-                draw.text((cx, ry), rsn[:18], fill=(186, 198, 220, 230), font=f_sub)
+    y += int(round(3 * s))
+    # 2) 核心饰品/纪念品
+    draw.text((ix0, y), "② 核心纪念品（专属 + 共享S/A）", fill=(255, 214, 102, 245), font=f_sec)
+    y += sec_title_h
+    ex_names = " / ".join(("√" if x.get("owned") else "") + str(x.get("name_zh", "")) for x in sv_excl) or "按流派选专属"
+    sh_names = " / ".join(("√" if x.get("owned") else "") + str(x.get("name_zh", "")) for x in sv_shared) or "阿格隆的幸运胫骨"
+    draw.text((ix0 + 2, y), _fit_text(f"专: {ex_names}", f_sub, iw - 4), fill=(255, 236, 172, 248), font=f_sub)
+    draw.text((ix0 + 2, y + int(round(15 * s))), _fit_text(f"享: {sh_names}", f_sub, iw - 4), fill=(198, 216, 242, 238), font=f_sub)
+    y += int(round(34 * s))
 
-            y += card_h + card_gap
+    # 3) 核心强化（技能强化 + 增幅/升级/复制）
+    draw.text((ix0, y), "③ 核心强化（单孔升级→复制→增幅）", fill=(198, 152, 255, 248), font=f_sec)
+    y += sec_title_h
+    sk_names = " · ".join(str(x.get("name", "")).split("·")[0].strip() + ("·" + str(x.get("name", "")).split("·")[1].strip()[:4] if "·" in str(x.get("name", "")) else "") for x in aug_skills) or "主力输出技能伤害/CD"
+    draw.text((ix0 + 2, y), _fit_text(f"技: {sk_names}", f_sub, iw - 4), fill=(230, 214, 255, 245), font=f_sub)
+    draw.text((ix0 + 2, y + int(round(15 * s))), _fit_text("通: 强化增幅器(必) · 升级器(必) · 复制器", f_sub, iw - 4), fill=(154, 236, 198, 240), font=f_sub)
+    y += int(round(36 * s))
 
-    # 底部 1 行：已检测装备栏速览
-    fy = ph - pad_y - foot_h + int(round(4 * s))
-    owned_names = panel_data.get("owned_names") or []
-    if owned_names:
-        inv_line = "栏:" + "·".join(owned_names[:4])
+    # 4) 顺手古董（明确标可选）
+    if antiques:
+        aq_line = " / ".join(
+            ("√" if a.get("owned") else "") + str(a.get("name_zh", ""))
+            for a in antiques
+        )
+        draw.text((ix0, y), _fit_text(f"🏺 古董(可选): {aq_line}", f_sub, iw), fill=(176, 186, 206, 220), font=f_sub)
+        y += aq_block_h
+
+    # 5) 底部：当前幕道中要点
+    draw.line([(ix0, y + 1), (ix1, y + 1)], fill=(120, 140, 176, 85), width=1)
+    y += int(round(5 * s))
+    if mid_tip:
+        # 拆两行显示本幕道中口诀
+        tip_prefix = f"第{act_num}幕: {mid_tip}"
+        line1 = _fit_text(tip_prefix, f_sub, iw)
+        rest = tip_prefix[len(line1):].strip()
+        draw.text((ix0, y), line1, fill=(144, 232, 198, 242), font=f_sub)
+        if rest:
+            draw.text((ix0, y + int(round(14 * s))), _fit_text(rest, f_sub, iw), fill=(144, 232, 198, 228), font=f_sub)
     else:
-        inv_line = "GSI / ] 识屏自动同步装备栏"
-    while len(inv_line) > 6:
-        ftb = draw.textbbox((0, 0), inv_line, font=f_sub)
-        if (ftb[2] - ftb[0]) <= iw:
-            break
-        inv_line = inv_line[:-2] + "…"
-    draw.text((ix0, fy), inv_line, fill=(146, 196, 176, 230) if owned_names else (142, 156, 180, 215), font=f_sub)
+        draw.text((ix0, y), "GSI / ] 识屏自动同步装备栏", fill=(142, 156, 180, 215), font=f_sub)
+
     return canvas
 
 

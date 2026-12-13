@@ -691,20 +691,34 @@ class MidwayScreenRecognizer:
         detected_boss: Optional[str] = None
         strong_shop_hits = 0
         weak_shop_hits = 0
+        pick_ui_hits = 0
         detected_free_reroll = False
         detected_reroll_cost: Optional[int] = None
         detected_gold: Optional[int] = None
+        gold_candidates: List[Tuple[int, int]] = []  # (priority, gold_val)
         reroll_box: Optional[List[int]] = None
         all_segments: List[Dict[str, Any]] = []
 
-        # 强商店标志词（不会出现在选纪念品/技能强化三选一界面）；弱词仅作辅助，绝不把纪念品三选一误判成商店！
-        strong_shop_keywords = ("刷新商店", "限时特惠", "迷乱商店", "总计:", "总计：")
+        # 强商店标志词（不会出现在选纪念品/技能强化三选一界面）
+        strong_shop_keywords = (
+            "刷新商店", "限时特惠", "迷乱商店", "总计:", "总计：",
+            "limitedtimeoffer", "limitedoffer", "rerollshop", "购买生命", "额外生命",
+        )
         weak_shop_keywords = ("特惠", "特价", "货位", "shop")
+        # 强三选一标志词（选纪念品/选强化/选奖励界面独有，命中即锁定为选卡场景，绝不混成商店！）
+        pick_ui_keywords = (
+            "选择纪念品", "选择一件纪念品", "选择饰品", "选择强化", "选择一项强化",
+            "选择升级", "选择奖励", "跳过奖励", "选择塔罗", "选取纪念品", "选取强化",
+            "chooseasouvenir", "chooseanaugment", "chooseareward", "pickasouvenir",
+            "pickanaugment", "selectasouvenir", "selectanaugment", "skipreward", "rerollrewards",
+        )
 
         def _scan_shop_meta(text: str, xn: float, yn: float, box: Optional[List[int]] = None) -> None:
-            nonlocal strong_shop_hits, weak_shop_hits, detected_free_reroll, detected_reroll_cost, detected_gold, reroll_box
+            nonlocal strong_shop_hits, weak_shop_hits, pick_ui_hits, detected_free_reroll, detected_reroll_cost, detected_gold, reroll_box
             # Windows OCR 会在中文单字间插空格，且游戏金币常带千位逗号（如 5,592 / 2,802），先统一清洗
             compact = re.sub(r"[\s,，]+", "", text or "").lower()
+            if any(k in compact for k in pick_ui_keywords):
+                pick_ui_hits += 1
             if any(k in compact for k in strong_shop_keywords):
                 strong_shop_hits += 1
             elif any(k in compact for k in weak_shop_keywords):
@@ -722,17 +736,27 @@ class MidwayScreenRecognizer:
                         val = int(m_rc.group(1))
                         if 20 <= val <= 500:
                             detected_reroll_cost = val
-            # 提取金币数（带「金币/gold」标注，或商店底部中央金币栏 / 右下角 HUD 金币区）
-            if detected_gold is None:
-                m_g = re.search(r"(?:金币|gold|余额)[:：]?(\d{2,5})", compact)
+            # 提取金币候选（按位置与标签可信度打分，绝不把商店价格/冷却/血量误当金币！）
+            if not any(bad in compact for bad in ("刷新", "reroll", "总计", "折扣", "买命", "生命", "出售", "%", "+")):
+                m_g = re.search(r"(?:金币|gold|余额)[:：]?(\d{1,5})", compact)
                 if m_g:
-                    detected_gold = int(m_g.group(1))
-                elif (0.38 <= xn <= 0.52 and 0.78 <= yn <= 0.88) or (xn > 0.68 and yn > 0.72):
-                    m_num = re.fullmatch(r"(\d{3,5})", compact)
+                    val = int(m_g.group(1))
+                    if 0 <= val <= 50000:
+                        gold_candidates.append((100, val))
+                elif xn >= 0.85 and yn >= 0.90:
+                    # Dota 2 原生 HUD 右下角精确金币栏
+                    m_num = re.fullmatch(r"(\d{1,5})", compact)
                     if m_num:
                         val = int(m_num.group(1))
-                        if 100 <= val <= 50000:
-                            detected_gold = val
+                        if 0 <= val <= 50000:
+                            gold_candidates.append((85, val))
+                elif 0.42 <= xn <= 0.56 and 0.80 <= yn <= 0.88:
+                    # 迷乱商店底部中央金币栏
+                    m_num = re.fullmatch(r"(\d{1,5})", compact)
+                    if m_num:
+                        val = int(m_num.group(1))
+                        if 0 <= val <= 50000:
+                            gold_candidates.append((65, val))
 
         def _check_segment(text: str, x: float, y: float, w: float, h: float) -> None:
             nonlocal detected_boss
@@ -931,26 +955,49 @@ class MidwayScreenRecognizer:
             if not inside_card:
                 filtered_heroes.append(hh)
 
-        mat_cnt = sum(1 for c in unique_choices if c["kind"] in ("material", "extra_item"))
+        mat_cnt = sum(1 for c in unique_choices if c["kind"] in ("material", "extra_item", "antique"))
         sv_cnt = sum(1 for c in unique_choices if c["kind"] in ("souvenir", "souvenir_augment", "souvenir_upgrade_pack"))
         aug_cnt = sum(1 for c in unique_choices if c["kind"] == "augment")
-        # 核心防误判：出现纪念品（sv_cnt >= 1）或纯强化三选一且无强商店标识时，绝不判定为商店界面！
-        if sv_cnt >= 1 and strong_shop_hits == 0 and mat_cnt == 0:
+        # 四态互斥场景分类器（彻底杜绝选饰品/选强化与商店混为一谈）：
+        # 1) 强三选一标题词命中且无强商店标识 → 必为 souvenir_pick / augment_pick
+        # 2) 强商店标识命中（限时特惠/刷新商店/总计）且无三选一标题 → 必为 shop
+        # 3) 出现纪念品(sv_cnt>=1)或强化卡(aug_cnt>=2)且无强商店标识 → 锁定为选卡场景（绝不混入商店）
+        # 4) 仅当无纪念品/强化卡干扰，且有商店弱特征+散件或多散件时才判为 shop
+        if pick_ui_hits >= 1 and strong_shop_hits == 0:
             is_shop_ui = False
-        elif aug_cnt >= 2 and strong_shop_hits == 0 and mat_cnt == 0:
+            ocr_scene_type = "souvenir_pick" if sv_cnt >= aug_cnt else "augment_pick"
+        elif strong_shop_hits >= 1 and pick_ui_hits == 0:
+            is_shop_ui = True
+            ocr_scene_type = "shop"
+        elif sv_cnt >= 1 and strong_shop_hits == 0 and (mat_cnt == 0 or sv_cnt >= mat_cnt):
             is_shop_ui = False
+            ocr_scene_type = "souvenir_pick"
+        elif aug_cnt >= 2 and strong_shop_hits == 0 and mat_cnt <= 1:
+            is_shop_ui = False
+            ocr_scene_type = "augment_pick"
+        elif (strong_shop_hits >= 1 and (mat_cnt >= 1 or len(unique_choices) >= 1)) or (
+            weak_shop_hits >= 1 and mat_cnt >= 1 and sv_cnt == 0 and aug_cnt == 0
+        ) or (mat_cnt >= 2 and sv_cnt == 0 and aug_cnt == 0):
+            is_shop_ui = True
+            ocr_scene_type = "shop"
         else:
-            is_shop_ui = bool(
-                (strong_shop_hits >= 1 and (mat_cnt >= 1 or len(unique_choices) >= 1))
-                or (weak_shop_hits >= 1 and mat_cnt >= 1 and sv_cnt == 0)
-                or (mat_cnt >= 2 and mat_cnt > sv_cnt)
-            )
+            is_shop_ui = False
+            if sv_cnt >= 1:
+                ocr_scene_type = "souvenir_pick"
+            elif aug_cnt >= 1:
+                ocr_scene_type = "augment_pick"
+            else:
+                ocr_scene_type = "other"
 
         mid_band_texts = [
             f"{s['text']}@{int(round(s['x']))},{int(round(s['y']))}"
             for s in all_segments
             if 0.28 <= s["yn"] <= 0.50 and len(s["norm"]) >= 2
         ][:12]
+
+        if gold_candidates:
+            gold_candidates.sort(key=lambda kv: kv[0], reverse=True)
+            detected_gold = gold_candidates[0][1]
 
         return {
             "heroes": filtered_heroes,
@@ -960,6 +1007,8 @@ class MidwayScreenRecognizer:
             "ocr_segments": all_segments,
             "shop_signals": {
                 "is_shop_ui": is_shop_ui,
+                "ocr_scene_type": ocr_scene_type,
+                "pick_ui_hits": pick_ui_hits,
                 "strong_shop_hits": strong_shop_hits,
                 "detected_gold": detected_gold,
                 "detected_reroll_cost": detected_reroll_cost,
@@ -1386,44 +1435,55 @@ class MidwayScreenRecognizer:
         detected_boss = ocr_res["boss_id"]
         shop_signals = dict(ocr_res.get("shop_signals") or {})
         is_shop_ui = bool(shop_signals.get("is_shop_ui"))
+        ocr_scene_type = str(shop_signals.get("ocr_scene_type") or "other")
+        pick_locked = ocr_scene_type in ("souvenir_pick", "augment_pick") and int(shop_signals.get("strong_shop_hits", 0)) == 0
 
         # 融合「商店装备官方图标匹配」与「OCR 文字识别」：
-        # 1) 若 OCR 与图标命中同一件装备（按空间距离就近配对，兼容同列双散件），升级置信度并使用精准图标框
-        # 2) 若商店仅显示图标无文字（icon_item_hits >= 2），自动识别为商店界面并补齐全部图标货位！
-        if icon_item_hits:
-            matched_ocr_indices = set()
-            for ih in icon_item_hits:
-                best_idx = -1
-                best_dist = 999.0
-                for idx_c, c in enumerate(raw_cards):
-                    if idx_c in matched_ocr_indices:
-                        continue
-                    if c["kind"] == ih["kind"] and c["id"] == ih["id"]:
-                        dist = abs(c["x_norm"] - ih["x_norm"]) + abs(c["y_norm"] - ih["y_norm"])
-                        if dist < best_dist and dist < 0.16:
-                            best_dist = dist
-                            best_idx = idx_c
-                if best_idx >= 0:
-                    matched_ocr_indices.add(best_idx)
-                    raw_cards[best_idx]["confidence"] = max(raw_cards[best_idx]["confidence"], ih["confidence"], 0.97)
-                    raw_cards[best_idx]["screen_box"] = ih["screen_box"]
-                    raw_cards[best_idx]["x_norm"] = ih["x_norm"]
-                    raw_cards[best_idx]["y_norm"] = ih["y_norm"]
-                    raw_cards[best_idx]["source"] = "both"
-                else:
-                    if is_shop_ui or len(icon_item_hits) >= 2:
-                        raw_cards.append(ih)
-            if len(icon_item_hits) >= 2 and not any(c["kind"] in ("souvenir", "souvenir_augment") for c in ocr_res["choices"]):
+        # 严守互斥铁律：一旦 OCR 判定为选纪念品/选强化三选一（pick_locked），绝不注入任何商店图标命中！
+        if icon_item_hits and not pick_locked:
+            has_pick_cards = any(
+                c["kind"] in ("souvenir", "souvenir_augment", "souvenir_upgrade_pack", "augment")
+                for c in ocr_res["choices"]
+            )
+            if is_shop_ui or (len(icon_item_hits) >= 2 and not has_pick_cards):
                 is_shop_ui = True
+                ocr_scene_type = "shop"
                 shop_signals["is_shop_ui"] = True
+                shop_signals["ocr_scene_type"] = "shop"
+                matched_ocr_indices = set()
+                for ih in icon_item_hits:
+                    best_idx = -1
+                    best_dist = 999.0
+                    for idx_c, c in enumerate(raw_cards):
+                        if idx_c in matched_ocr_indices:
+                            continue
+                        if c["kind"] == ih["kind"] and c["id"] == ih["id"]:
+                            dist = abs(c["x_norm"] - ih["x_norm"]) + abs(c["y_norm"] - ih["y_norm"])
+                            if dist < best_dist and dist < 0.16:
+                                best_dist = dist
+                                best_idx = idx_c
+                    if best_idx >= 0:
+                        matched_ocr_indices.add(best_idx)
+                        raw_cards[best_idx]["confidence"] = max(raw_cards[best_idx]["confidence"], ih["confidence"], 0.97)
+                        raw_cards[best_idx]["screen_box"] = ih["screen_box"]
+                        raw_cards[best_idx]["x_norm"] = ih["x_norm"]
+                        raw_cards[best_idx]["y_norm"] = ih["y_norm"]
+                        raw_cards[best_idx]["source"] = "both"
+                    else:
+                        raw_cards.append(ih)
 
         # 商店模式处理：
-        # 1) 清除混入商店强化说明里的纪念品/技能词条误命中（如「训练瞄准镜」出现在散件附魔描述中）
-        # 2) 纯 OCR 命中的常规成品/特惠装，按所在行把窄文字框精准投射到对应装备图标位置：
-        #    - 顶部成品标题行（y < 15% 且 x < 68%）：图标位于标题正下方（如撒旦之邪力/黑皇杖/蝴蝶/漩涡）
-        #    - 散件行与右侧限时特惠行（y >= 15%）：图标紧贴文字左侧（如阿哈利姆魔晶/圣化护腕/洞察烟斗）
+        # 1) 仅保留商店商品（散件/常规装/古董，以及右侧限时特惠区 x >= 0.65 刷出的纪念品），清除说明文字误命中
+        # 2) 纯 OCR 命中的常规成品/特惠装，按所在行把窄文字框精准投射到对应装备图标位置
         if is_shop_ui:
-            raw_cards = [c for c in raw_cards if c["kind"] in ("material", "antique", "extra_item")]
+            filtered_shop_cards = []
+            for c in raw_cards:
+                if c["kind"] in ("material", "antique", "extra_item"):
+                    filtered_shop_cards.append(c)
+                elif c["kind"] == "souvenir" and float(c.get("x_norm", 0.0)) >= 0.65:
+                    c["is_limited_offer"] = True
+                    filtered_shop_cards.append(c)
+            raw_cards = filtered_shop_cards
             for c in raw_cards:
                 if c.get("source") == "ocr":
                     bx, by, bw, bh = c["screen_box"]
@@ -1491,6 +1551,13 @@ class MidwayScreenRecognizer:
             raw_cards = raw_cards[:12]
         else:
             # 非商店三选一卡片模式（纪念品 / 技能强化 / 邪异 / 塔罗）：
+            # 0) 仅当已识别出多张纪念品/强化卡时，剔除误混入的散件/常规装/古董，保证三选一结果纯净
+            pure_pick_cards = [
+                c for c in raw_cards
+                if c["kind"] in ("souvenir", "souvenir_augment", "souvenir_upgrade_pack", "augment")
+            ]
+            if len(pure_pick_cards) >= 2:
+                raw_cards = pure_pick_cards
             # 1) 同一水平行聚类，过滤卡片正文说明里的误命中（如「暗杀·伤害」落在「训练瞄准镜」正文 y=715 处）
             if len(raw_cards) >= 2:
                 rows: List[List[Dict[str, Any]]] = []
@@ -1692,20 +1759,24 @@ class MidwayScreenRecognizer:
 
         if is_shop_ui and shop_items_out:
             scan_type = "shop"
+            scene_type = "shop"
         elif len(cards_out) >= 2 and squad_out:
             scan_type = "both"
-        elif len(cards_out) >= 2:
+            scene_type = "souvenir_pick" if any(c["kind"] in ("souvenir", "souvenir_augment", "souvenir_upgrade_pack") for c in cards_out) else "augment_pick"
+        elif len(cards_out) >= 1:
             scan_type = "pick_cards"
+            scene_type = "souvenir_pick" if any(c["kind"] in ("souvenir", "souvenir_augment", "souvenir_upgrade_pack") for c in cards_out) else "augment_pick"
         elif squad_out:
             scan_type = "squad"
-        elif len(cards_out) == 1:
-            scan_type = "pick_cards"
+            scene_type = "squad"
         else:
             scan_type = "empty"
+            scene_type = "empty"
 
         elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
         return {
             "scan_type": scan_type,
+            "scene_type": scene_type,
             "squad": squad_out,
             "pick_cards": cards_out,
             "shop_items": shop_items_out,
