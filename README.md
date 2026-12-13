@@ -80,10 +80,23 @@ pip install -r requirements.txt
 ## 测试
 
 ```bash
-python tests/test_core.py
+python tests/test_core.py          # 19 项端到端核心测试
+python -m unittest tests.test_clipboard -v   # 剪贴板中文编码回归测试
 ```
 
 内置 19 项端到端自动化测试，覆盖数据完整性、小队分析、迷乱图鉴特殊配装联动、三选一实时打分、流派渐进收束、局势调权、商店折扣与刷新决策、古董+常规双类合成树、GSI+视觉双通道装备栏检测与已有去标、左侧常驻适配古董面板、退出 Dota 2 自动关闭与 Win32 透明 HUD 渲染。
+
+`tests/test_clipboard.py` 专门守住「按 `\` 复制摘要变乱码」这个回归：直接读 `CF_UNICODETEXT` 逐字符比对，并检查是否出现 UTF-8 被按 GBK 解码的典型残字（`锛`/`銆`/`鐨` 等）。改动 `advisor/overlay.py` 的剪贴板链路后请务必跑一遍。
+
+## 常见问题：复制出来的摘要是乱码
+
+按 `\`（或点「复制摘要」）后粘贴出现 `銆愯糠涔卞澧冩瀯绛戙€戙` 这类方块字串，是旧版剪贴板写入用了 `powershell -Command "$input | Set-Clipboard"`，由 **Windows PowerShell 5.1 按系统 ANSI 代码页（简中为 GBK/cp936）解码 UTF-8 stdin** 造成。现已改为 `ctypes` 直写 `CF_UNICODETEXT`，全程 UTF-16，不再经过任何管道编码转换；`-EncodedCommand` 仅作为兜底。
+
+- 源码运行：直接 `python app.py`，改动即时生效。
+- 使用 EXE：需要重新执行 `build_exe.bat` 重打包，旧 `dist\MidwayOfMadness.exe` 不会自动更新。
+- 自检：复制摘要后运行 `Get-Clipboard -Raw`，应看到完整中文而非乱码。
+
+同理，若 HUD 上中文显示成一片 `□□□`，说明系统缺少中文字体，可把任意简体字体放到 `assets/fonts/SourceHanSansSC-Regular.otf` 与 `assets/fonts/SourceHanSansSC-Bold.otf`，打包时会自动带入并优先加载。
 
 ## 数据来源与鸣谢
 - [midwaymadness.org](https://midwaymadness.org/zh) — Patch 7.42a 客户端解包图鉴数据

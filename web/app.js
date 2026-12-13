@@ -1007,11 +1007,22 @@ async function triggerDemoHud() {
 
 async function copySummary() {
   const text = state.lastAnalysis?.share_summary || "";
-  if (!text) return;
-  const data = await (
-    await fetch("/api/clipboard", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) })
-  ).json();
-  showToast(data.ok ? "已复制构筑摘要" : "复制失败", data.ok ? "success" : "error");
+  // 前端可能尚未拿到本局分析结果（例如刚按快捷键生成），此时让服务端回退到
+  // state["last_share_summary"]，避免点了「复制摘要」毫无反应。
+  let data;
+  try {
+    data = await (
+      await fetch("/api/clipboard", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(text ? { text } : {}),
+      })
+    ).json();
+  } catch (err) {
+    showToast("复制失败：" + (err?.message || err), "error");
+    return;
+  }
+  showToast(data.ok ? "已复制构筑摘要，可直接 Ctrl+V 粘贴" : data.error || "复制失败", data.ok ? "success" : "error");
 }
 
 function bindEvents() {

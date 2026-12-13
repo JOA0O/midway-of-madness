@@ -11,6 +11,11 @@ datas = [
     (str(ROOT / "advisor" / "ocr_boxes.ps1"), "advisor"),
 ]
 
+# 可选自带中文字体目录（assets/fonts/）：精简版 Windows 缺微软雅黑时保证 HUD 中文可渲染
+fonts_dir = ROOT / "assets" / "fonts"
+if fonts_dir.is_dir() and any(fonts_dir.iterdir()):
+    datas.append((str(fonts_dir), "assets/fonts"))
+
 # 内置离线 7.42a 图鉴缓存与 Valve 官方英雄/装备图标（双击 EXE 零等待离线秒开）
 seed_cache = ROOT / "data" / "cache" / "midway_data.json"
 if seed_cache.is_file():
